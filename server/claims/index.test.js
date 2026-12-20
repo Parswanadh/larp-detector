@@ -377,7 +377,7 @@ test('non-absolute bad verdict at 0.85 escalates (<0.9); absolute bad verdict at
   assert.equal(res2.claims[0].escalated, false);
 });
 
-test('extraction keeps reasoning_effort low and rationale is capped at 20 words', async () => {
+test('extraction keeps reasoning_effort low and rationale is capped at 15 words', async () => {
   const prev = process.env.CLAIMS_EXTRACT_EFFORT;
   process.env.CLAIMS_EXTRACT_EFFORT = 'none';
   try {
@@ -389,7 +389,7 @@ test('extraction keeps reasoning_effort low and rationale is capped at 20 words'
     const res = await verifyClaims({ ai, transcript: 'Water boils at 100C at sea level.', models: MODELS });
     const extractCall = ai.calls.find((c) => c.schema?.name === 'claim_extraction');
     assert.equal(extractCall.reasoning_effort, 'low');
-    assert.ok(res.claims[0].rationale.split(/\s+/).filter(Boolean).length <= 20);
+    assert.ok(res.claims[0].rationale.split(/\s+/).filter(Boolean).length <= 15);
   } finally {
     if (prev === undefined) delete process.env.CLAIMS_EXTRACT_EFFORT;
     else process.env.CLAIMS_EXTRACT_EFFORT = prev;
@@ -406,5 +406,31 @@ test('verification prompt demands supported for widely accepted approximate clai
   assert.match(v.instructions, /widely accepted/i);
   assert.match(v.instructions, /thousands of GPUs/i);
   assert.match(v.instructions, /MUST give a non-empty correction/i);
-  assert.match(v.instructions, /at most 20 words/);
+  assert.match(v.instructions, /at most 15 words/);
+});
+
+test('escalation past CLAIMS_ESCALATE_TIMEOUT_MS keeps the fast verdict instead of blocking', async () => {
+  const prev = process.env.CLAIMS_ESCALATE_TIMEOUT_MS;
+  process.env.CLAIMS_ESCALATE_TIMEOUT_MS = '40';
+  try {
+    const ai = makeFake({
+      claims: [claim('The moon is made of cheese')],
+      verify: { verdict: 'contradicted', confidence: 0.7, correction: 'The moon is rock.', rationale: 'Well established.' },
+      strong: async () => {
+        await sleep(300);
+        return { verdict: 'supported', confidence: 0.99, correction: '', rationale: 'Late second opinion.' };
+      },
+    });
+    const t0 = Date.now();
+    const res = await verifyClaims({ ai, transcript: 'The moon is made of cheese.', models: MODELS });
+    assert.ok(Date.now() - t0 < 250, 'did not wait for the slow escalation');
+    assert.equal(res.claims[0].verdict, 'contradicted');
+    assert.equal(res.claims[0].escalated, false);
+    assert.equal(res.claims[0].model, 'fast-model');
+    await sleep(350); // late completion must not mutate the returned result
+    assert.equal(res.claims[0].verdict, 'contradicted');
+  } finally {
+    if (prev === undefined) delete process.env.CLAIMS_ESCALATE_TIMEOUT_MS;
+    else process.env.CLAIMS_ESCALATE_TIMEOUT_MS = prev;
+  }
 });

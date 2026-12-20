@@ -132,7 +132,7 @@ function buildInstructions(rules) {
     'You are a strict rubric scorer for a bluffing-detection game.',
     'Score EACH rule below independently on a 0..1 scale: 0 = no evidence of bluffing for that rule, 1 = strongest evidence of bluffing for that rule.',
     'For every rule return score, confidence, reasoning, why_not_higher, why_not_lower and evidence.',
-    'BE CONCISE (latency matters): reasoning at most 25 words; why_not_higher and why_not_lower at most 12 words each; at most 1 short verbatim evidence quote per rule (empty list when none); summary at most 45 words.',
+    'BE CONCISE (latency matters): reasoning at most 15 words; why_not_higher and why_not_lower at most 10 words each; at most 1 short verbatim evidence quote per rule (empty list when none); summary at most 35 words.',
     'Evidence quotes MUST be copied verbatim as exact substrings of the transcript.',
     'Rules with signal "audio" can only be judged from transcript proxies such as filler words (um, uh), restarts and repetitions visible in the transcript; give them low confidence (at most 0.5).',
     'Also write a "summary": 2-3 sentences of plain English explaining the overall judgment.',
@@ -153,6 +153,21 @@ function buildInstructions(rules) {
  * @param {{ai:object, transcript:string, topic:string, rules:Array, models?:object}} args
  * @returns {Promise<{rule_scores:Array, summary:string, usage:object, error?:string}>}
  */
+function shardCountFor(nRules) {
+  const envN = Number(process.env.RULES_SHARDS);
+  const wanted = Number.isFinite(envN) && envN > 0 ? Math.floor(envN) : 3;
+  if (nRules <= 4) return 1;
+  return Math.min(wanted, Math.ceil(nRules / 2));
+}
+
+function chunkRules(rules, shards) {
+  if (shards <= 1) return [rules];
+  const size = Math.ceil(rules.length / shards);
+  const out = [];
+  for (let i = 0; i < rules.length; i += size) out.push(rules.slice(i, i + size));
+  return out;
+}
+
 export async function scoreRules({ ai, transcript = '', topic = '', rules = [], models } = {}) {
   const model = models?.fast || DEFAULT_MODELS.fast;
   const scorable = (Array.isArray(rules) ? rules : []).filter(
@@ -192,7 +207,6 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
-  const instructions = buildInstructions(scorable);
   const input = [
     `Topic: ${safeTopic}`,
     '<<<TRANSCRIPT>>>',
@@ -201,46 +215,87 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
     'Score every rule listed in the instructions now.',
   ].join('\n');
 
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    usage.calls += 1;
-    try {
-      const res = await ai.respond({
-        model,
-        instructions:
-          attempt === 0
-            ? instructions
-            : `${instructions}\nIMPORTANT: your previous response failed validation. Return only JSON matching the schema exactly.`,
-        input,
-        schema: { name: 'bluff_rule_scores', schema: SCHEMA },
-        reasoning_effort: process.env.RULES_REASONING_EFFORT || 'low',
-        max_output_tokens: 4000,
-      });
-      usage.input_tokens += isFiniteNumber(res?.usage?.input_tokens) ? res.usage.input_tokens : 0;
-      usage.output_tokens += isFiniteNumber(res?.usage?.output_tokens) ? res.usage.output_tokens : 0;
-      let json = res?.json ?? null;
-      if (!json && typeof res?.text === 'string' && res.text.trim()) {
-        try {
-          json = JSON.parse(res.text);
-        } catch {
-          json = null;
+  const effort = process.env.RULES_REASONING_EFFORT || 'low';
+  const timeoutMs = Number(process.env.RULES_TIMEOUT_MS) > 0 ? Number(process.env.RULES_TIMEOUT_MS) : undefined;
+  const totalTimeoutMs = Number(process.env.RULES_TOTAL_TIMEOUT_MS) > 0 ? Number(process.env.RULES_TOTAL_TIMEOUT_MS) : undefined;
+  const maxOutEnv = Number(process.env.RULES_MAX_OUTPUT_TOKENS) > 0 ? Math.floor(Number(process.env.RULES_MAX_OUTPUT_TOKENS)) : 0;
+
+  // One shard = the original single-call logic restricted to a rule subset.
+  // Shards run in parallel below, so wall time is the slowest shard, not the
+  // sum. Static instructions stay first (provider prompt-cache prefix).
+  const scoreShard = async (shardRules) => {
+    const instructions = buildInstructions(shardRules);
+    const maxOutput = maxOutEnv || (shardRules.length === scorable.length ? 3000 : 1500);
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      usage.calls += 1;
+      try {
+        const res = await ai.respond({
+          model,
+          instructions:
+            attempt === 0
+              ? instructions
+              : `${instructions}\nIMPORTANT: your previous response failed validation. Return only JSON matching the schema exactly.`,
+          input,
+          schema: { name: 'bluff_rule_scores', schema: SCHEMA },
+          reasoning_effort: effort,
+          max_output_tokens: maxOutput,
+          ...(timeoutMs ? { timeoutMs } : {}),
+          ...(totalTimeoutMs ? { totalTimeoutMs } : {}),
+        });
+        usage.input_tokens += isFiniteNumber(res?.usage?.input_tokens) ? res.usage.input_tokens : 0;
+        usage.output_tokens += isFiniteNumber(res?.usage?.output_tokens) ? res.usage.output_tokens : 0;
+        let json = res?.json ?? null;
+        if (!json && typeof res?.text === 'string' && res.text.trim()) {
+          try {
+            json = JSON.parse(res.text);
+          } catch {
+            json = null;
+          }
         }
+        if (!isValidShape(json)) {
+          lastError = new Error('invalid scoring output');
+          continue;
+        }
+        return {
+          rule_scores: validateRuleScores({ json, transcript: text, rules: shardRules }),
+          summary:
+            typeof json.summary === 'string' && json.summary.trim()
+              ? json.summary.trim()
+              : '',
+          error: null,
+        };
+      } catch (err) {
+        lastError = err;
       }
-      if (!isValidShape(json)) {
-        lastError = new Error('invalid scoring output');
-        continue;
-      }
-      return {
-        rule_scores: validateRuleScores({ json, transcript: text, rules: scorable }),
-        summary:
-          typeof json.summary === 'string' && json.summary.trim()
-            ? json.summary.trim()
-            : 'Scoring completed.',
-        usage,
-      };
-    } catch (err) {
-      lastError = err;
     }
+    return {
+      rule_scores: shardRules.map((r) => notScored(r.id)),
+      summary: '',
+      error: lastError ? String(lastError.message || lastError) : 'scoring failed',
+    };
+  };
+
+  const shards = chunkRules(scorable, shardCountFor(scorable.length));
+  const shardResults = shards.length === 1
+    ? [await scoreShard(shards[0])]
+    : await Promise.all(shards.map((s) => scoreShard(s)));
+
+  const failures = shardResults.filter((r) => r.error);
+  if (failures.length === shardResults.length) {
+    return degraded(new Error(failures[0].error));
   }
-  return degraded(lastError);
+  // Merge in rubric order regardless of shard completion order.
+  const byId = new Map();
+  for (const r of shardResults) for (const s of r.rule_scores) if (!byId.has(s.rule_id)) byId.set(s.rule_id, s);
+  const rule_scores = scorable.map((rule) => byId.get(rule.id) || notScored(rule.id));
+  const summaries = [];
+  for (const r of shardResults) {
+    if (r.summary && !summaries.includes(r.summary)) summaries.push(r.summary);
+  }
+  return {
+    rule_scores,
+    summary: summaries.length ? summaries.join(' ') : 'Scoring completed.',
+    usage,
+  };
 }

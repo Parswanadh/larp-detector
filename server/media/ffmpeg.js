@@ -170,7 +170,11 @@ export async function extractAudio(inPath, outPath, options = {}) {
   }
 
   // --- Probe input: classify no_audio / bad_media / too_long up front. ---
-  const probe = await probeMedia(inPath, ffprobePath);
+  // Encoder availability is independent of the probe: run concurrently.
+  const [probe, codec] = await Promise.all([
+    probeMedia(inPath, ffprobePath),
+    chooseCodec(ffmpegPath, outPath),
+  ]);
   const streams = Array.isArray(probe?.streams) ? probe.streams : [];
   if (!probe || (streams.length === 0 && !probe?.format)) {
     throw new MediaError('bad_media', 'input is not readable media');
@@ -189,8 +193,6 @@ export async function extractAudio(inPath, outPath, options = {}) {
   if (inputDuration != null && inputDuration > cap + EPS) {
     throw new MediaError('too_long', `media duration ${inputDuration.toFixed(2)}s exceeds limit ${cap}s`);
   }
-
-  const codec = await chooseCodec(ffmpegPath, outPath);
 
   try {
     await mkdir(dirname(outPath), { recursive: true });
@@ -242,10 +244,14 @@ export async function extractAudio(inPath, outPath, options = {}) {
   }
 
   // --- Duration from the OUTPUT (never trust the input header). ---
-  let duration_s = null;
-  const outProbe = await probeMedia(outPath, ffprobePath);
-  if (outProbe) duration_s = parseDurationSeconds(outProbe?.format?.duration);
-  if (duration_s == null) duration_s = parseLastTime(stderr);
+  // ffmpeg's own stderr reports the encoded duration; only fall back to an
+  // extra ffprobe of the output when stderr has no usable time= (saves a
+  // full probe pass on the common path).
+  let duration_s = parseLastTime(stderr);
+  if (duration_s == null) {
+    const outProbe = await probeMedia(outPath, ffprobePath);
+    if (outProbe) duration_s = parseDurationSeconds(outProbe?.format?.duration);
+  }
 
   let bytes;
   try {
