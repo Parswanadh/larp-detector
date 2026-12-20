@@ -99,9 +99,15 @@ BASE_URL=http://127.0.0.1:8817 FAKE_WAV=/tmp/opencode/live-client/qa-wav/runB2.w
   node qa/frontend/live/e2e.mjs
 ```
 
-Offline flow verification (fake server AI + mocked RTC data channel) is in
-`qa/frontend/live/` (`offline-e2e.mjs` + `fake-server.mjs`) once run; stub-only
-checks are labelled as such there.
+Offline flow verification **passed** (`qa/frontend/live/offline-e2e.mjs` +
+`fake-server.mjs`: real server + fake AI deps + scripted mock RTC data channel,
+zero OpenAI calls). False-fact run: `/factcheck` called (seq 1 false + seq 2
+correct), `fired:1 kind:challenge`, caption shows the pushback line with the
+`Bouncer reacts…` label while the recorder keeps running, clip uploaded with
+video, verdict unaffected. Correct-only run: `sent:1 fired:0`. Offline latency
+steps (`transcript_to_cue_ms:802` — dominated by the deliberate ≥0.8 s pause
+gate; `cue_to_first_audio_ms:81` — mock channel, not OpenAI) prove the wiring,
+**not** real-model latency; real cue→audio remains NOT verified above.
 
 ## Contamination
 

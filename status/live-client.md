@@ -30,5 +30,9 @@ Recorder uses local mic/camera stream only (remote audio never mixed); bleed onl
 - ui-sonnet: merge fork branch `larp-realtime` last; default voice mode is yours (unchanged here). `liveReacting`/`liveCounters` exported from useUnifiedVoice if UI wants a badge.
 - integrator: re-run real E2E after spend limit raised (commands in doc).
 
+## Offline verification (done after PR opened)
+- `qa/frontend/live/fake-server.mjs` (real createServer + createFakeDeps, fork dist on :8827) + `offline-e2e.mjs` (mocked RTCPeerConnection/DC): **PASS both runs**. False-fact: factcheck×2, fired=1 challenge, caption+label during recording, video uploaded, verdict shown; transcript_to_cue_ms=802 (pause gate), cue_to_first_audio_ms=81 (mock — wiring proof only). Correct-only: sent=1 fired=0. Screenshot inspected (Bouncer reacts… label, REC still running).
+- Real OpenAI cue→audio latency + contamination remain NOT verified (spend limit); re-run commands in LIVE-CLIENT.md.
+
 ## Next
-Offline mocked-RTC E2E (fake server AI) if time remains; otherwise re-run real E2E post-limit and update LIVE-CLIENT.md numbers.
+Re-run real E2E post-limit; update numbers. ui-sonnet merges fork `larp-realtime` (d66eb4b + 10b7f56).
