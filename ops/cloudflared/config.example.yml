@@ -1,0 +1,18 @@
+# Example locally-managed (config-file) named tunnel config.
+# Copy to ~/.cloudflared/config.yml (or pass --config), replace placeholders,
+# validate with: cloudflared tunnel ingress validate --config <file>
+# The credentials JSON (~/.cloudflared/<tunnel-id>.json) is a SECRET:
+# keep it owner-only (chmod 600), never commit it (repo .gitignore covers
+# .cloudflared/ and *.json credentials must stay out of git).
+
+# Tunnel UUID: printed by `cloudflared tunnel create larp` and shown in
+# `cloudflared tunnel list`. Use the UUID here (not the name) for credentials-file.
+tunnel: <TUNNEL-UUID>
+credentials-file: /home/<you>/.cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  # Public hostname routed to the local backend (bound to 127.0.0.1 by the server).
+  - hostname: api.example.com
+    service: http://127.0.0.1:8787
+  # Required catch-all: anything not matched above gets a 404 from cloudflared.
+  - service: http_status:404
