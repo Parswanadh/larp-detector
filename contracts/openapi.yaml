@@ -441,6 +441,9 @@
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/NoStore"
+              },
+              "Server-Timing": {
+                "$ref": "#/components/headers/ServerTiming"
               }
             },
             "content": {
@@ -914,6 +917,9 @@
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/NoStore"
+              },
+              "Server-Timing": {
+                "$ref": "#/components/headers/ServerTiming"
               }
             },
             "content": {
@@ -2649,6 +2655,173 @@
           }
         }
       }
+    },
+    "/api/sessions/{sessionId}/speak": {
+      "post": {
+        "operationId": "speakSessionLine",
+        "summary": "Speak a server-held line (public)",
+        "description": "Returns TTS audio (audio/mpeg) for the line the SERVER holds for this session/kind. Clients cannot supply text. 404 if session/line missing; 503 tts_unavailable if synthesis fails/times out (fall back to text/browser speech).",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "22+ char url-safe session id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeakRequest"
+              }
+            }
+          }
+        },
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "TTS audio for the held line.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "Content-Type": {
+                "description": "audio/mpeg",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`validation_failed`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (`not_found`) \u2014 unknown session or line not generated yet.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Session expired (`gone`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`rate_limited`, expensive-route bucket).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "TTS unavailable (`tts_unavailable`) \u2014 synthesis failed/timed out; fall back to text.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (`internal_error`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "operationId": "optionsSessionSpeak",
+        "summary": "CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "Preflight accepted.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "$ref": "#/components/headers/CorsAllowOrigin"
+              },
+              "Access-Control-Allow-Methods": {
+                "$ref": "#/components/headers/CorsAllowMethods"
+              },
+              "Access-Control-Allow-Headers": {
+                "$ref": "#/components/headers/CorsAllowHeadersPublic"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2714,6 +2887,12 @@
           "enum": [
             "Content-Type, Authorization"
           ]
+        }
+      },
+      "ServerTiming": {
+        "description": "Per-step server timing, e.g. extract;dur=12, stt;dur=600, llm;dur=400, total;dur=1012.",
+        "schema": {
+          "type": "string"
         }
       }
     },
@@ -3154,7 +3333,8 @@
         "required": [
           "session_id",
           "scenario_id",
-          "expires_at"
+          "expires_at",
+          "greeting"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3168,6 +3348,11 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "greeting": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "Generated (or template-fallback) casual greeting that also asks for the topic."
           }
         }
       },
@@ -3238,6 +3423,8 @@
         "required": [
           "status",
           "access",
+          "score",
+          "required",
           "review_line",
           "highlights"
         ],
@@ -3266,6 +3453,18 @@
               "type": "string",
               "maxLength": 120
             }
+          },
+          "score": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Convincingness = 100 - round(bluff_score); higher is better."
+          },
+          "required": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Minimum score to be let in = 100 - access_threshold (threshold snapshot used for judging)."
           }
         }
       },
@@ -4097,6 +4296,23 @@
             "items": {
               "$ref": "#/components/schemas/Rule"
             }
+          }
+        }
+      },
+      "SpeakRequest": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "greeting",
+              "topic_reply",
+              "verdict"
+            ]
           }
         }
       }

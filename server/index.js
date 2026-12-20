@@ -27,7 +27,8 @@ export async function createServer(opts = {}) {
     resultRateLimit: opts.resultRateLimit, pollRateLimit: opts.pollRateLimit,
     stepTimeoutMs: opts.stepTimeoutMs, jobTimeoutMs: opts.jobTimeoutMs,
     jobQueueMax: opts.jobQueueMax, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
-    reportRetentionDays: opts.reportRetentionDays, models: opts.models });
+    reportRetentionDays: opts.reportRetentionDays, models: opts.models,
+    tts: opts.tts, ttsSynthesize: opts.ttsSynthesize, ttsApiKey: opts.ttsApiKey, warmIntervalMs: opts.warmIntervalMs });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
