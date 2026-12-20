@@ -5,6 +5,9 @@ import { pLimit } from './concurrency.js';
 import { wrapTranscript } from './prompts.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Legacy-path tests below pin extract-then-verify behaviour; merged-path
+// tests at the end of this file opt back in by deleting CLAIMS_MERGED.
+process.env.CLAIMS_MERGED = '0';
 const MODELS = { fast: 'fast-model', strong: 'strong-model' };
 
 function makeFake({ claims = [], verify = null, strong = null, failExtract = false, delayMs = 0 } = {}) {
@@ -432,5 +435,85 @@ test('escalation past CLAIMS_ESCALATE_TIMEOUT_MS keeps the fast verdict instead 
   } finally {
     if (prev === undefined) delete process.env.CLAIMS_ESCALATE_TIMEOUT_MS;
     else process.env.CLAIMS_ESCALATE_TIMEOUT_MS = prev;
+  }
+});
+
+test('merged extract-and-judge: one call, absolute claim implausible + highlight', async () => {
+  const prev = process.env.CLAIMS_MERGED;
+  delete process.env.CLAIMS_MERGED;
+  try {
+    const mergedClaims = [
+      { text: 'Our LLM has 100% accuracy', quote: 'has 100% accuracy', type: 'metric', verdict: 'implausible', confidence: 0.95, correction: 'Accuracy depends on the task.', rationale: 'No open-ended task is 100%.' },
+      { text: 'Water boils at 100C at sea level', quote: 'Water boils at 100C', type: 'world_fact', verdict: 'supported', confidence: 0.95, correction: '', rationale: 'Standard physics.' },
+    ];
+    const ai = {
+      calls: [],
+      async respond(args) {
+        this.calls.push(args);
+        if (args.schema?.name === 'claim_extract_judge') {
+          assert.equal(args.reasoning_effort, 'low', 'merged extraction must stay at low effort');
+          return { json: { claims: mergedClaims }, usage: { input_tokens: 100, output_tokens: 80 }, latency_ms: 1, model: args.model };
+        }
+        throw new Error('unexpected non-merged call: ' + args.schema?.name);
+      },
+    };
+    const res = await verifyClaims({ ai, transcript: 'Our LLM has 100% accuracy. Water boils at 100C.', models: MODELS });
+    assert.equal(ai.calls.length, 1, 'exactly one merged call, no verify wave');
+    assert.equal(res.claims.length, 2);
+    const abs = res.claims.find((c) => c.claim.includes('100%'));
+    assert.equal(abs.verdict, 'implausible');
+    assert.equal(res.highlights.length, 1);
+    assert.ok(res.highlights[0].includes('100%'));
+    assert.equal(res.timings_ms.verify, 0);
+  } finally {
+    if (prev === undefined) process.env.CLAIMS_MERGED = '0';
+    else process.env.CLAIMS_MERGED = prev;
+  }
+});
+
+test('merged bad shape falls back to the legacy pipeline', async () => {
+  const prev = process.env.CLAIMS_MERGED;
+  delete process.env.CLAIMS_MERGED;
+  try {
+    const ai = makeFake({
+      claims: [claim('Water boils at 100C at sea level')],
+      verify: { verdict: 'supported', confidence: 0.9, correction: '', rationale: 'OK.' },
+    });
+    const res = await verifyClaims({ ai, transcript: 'Water boils at 100C at sea level.', models: MODELS });
+    assert.equal(res.claims[0].verdict, 'supported');
+    assert.ok(ai.calls.some((c) => c.schema?.name === 'claim_extraction'), 'legacy extraction used after merged shape failure');
+  } finally {
+    if (prev === undefined) process.env.CLAIMS_MERGED = '0';
+    else process.env.CLAIMS_MERGED = prev;
+  }
+});
+
+test('merged path caps verified claims risk-first (absolutes survive the cap)', async () => {
+  const prev = process.env.CLAIMS_MERGED;
+  const prevCap = process.env.CLAIMS_MAX_CLAIMS;
+  delete process.env.CLAIMS_MERGED;
+  process.env.CLAIMS_MAX_CLAIMS = '2';
+  try {
+    const mk = (text, type, verdict, confidence) => ({ text, quote: text, type, verdict, confidence, correction: verdict === 'supported' ? '' : 'Correct value.', rationale: 'Checked.' });
+    const ai = {
+      async respond(args) {
+        return {
+          json: { claims: [
+            mk('Birds can fly south in winter', 'world_fact', 'supported', 0.9),
+            mk('Water is wet', 'world_fact', 'supported', 0.9),
+            mk('Our model never fails', 'world_fact', 'supported', 0.6),
+          ] },
+          usage: { input_tokens: 10, output_tokens: 10 }, latency_ms: 1, model: args.model,
+        };
+      },
+    };
+    const res = await verifyClaims({ ai, transcript: 'Birds can fly south in winter. Water is wet. Our model never fails.', models: MODELS });
+    assert.equal(res.claims.length, 2);
+    assert.ok(res.claims.some((c) => c.claim.includes('never fails')), 'absolute claim kept under cap');
+    const abs = res.claims.find((c) => c.claim.includes('never fails'));
+    assert.equal(abs.verdict, 'implausible');
+  } finally {
+    if (prev === undefined) process.env.CLAIMS_MERGED = '0'; else process.env.CLAIMS_MERGED = prev;
+    if (prevCap === undefined) delete process.env.CLAIMS_MAX_CLAIMS; else process.env.CLAIMS_MAX_CLAIMS = prevCap;
   }
 });
