@@ -26,7 +26,9 @@
       "He just underlined the air. That felt significant, probably.",
       "A motivational poster rustles. Bazza pretends he didn't hear it.",
       "Clipboard tapped twice. Twice means he's thinking, don't panic."
-    ]
+    ],
+    "ask_name": "Okay, before the rope — I'm Bazza, who're you? Name first, legend later, go.",
+    "name_react": "Ohh, {name}… that sounds like a larper's name. Clipboard's impressed, don't deny it."
   },
   "templates": {
     "granted_strong": [

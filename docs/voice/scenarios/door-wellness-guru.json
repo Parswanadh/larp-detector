@@ -25,7 +25,9 @@
       "That cushion sighed. Serene settles in like she means it.",
       "Somewhere a tiny fountain approves of your pacing.",
       "She nodded at a horizon only she can see. Promising."
-    ]
+    ],
+    "ask_name": "Softly now — before we breathe in, who're you? Names first, then everything else.",
+    "name_react": "Ohh, {name}… what a calm, lovely name to arrive with. I'm genuinely pleased."
   },
   "templates": {
     "granted_strong": [

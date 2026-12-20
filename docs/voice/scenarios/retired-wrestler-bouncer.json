@@ -25,7 +25,9 @@
       "He just flexed at the rope. The rope did not back down.",
       "The Doorbell paces. Referee's nervous. That's usually a good sign.",
       "One huge eyebrow raised. Hank's version of a drumroll."
-    ]
+    ],
+    "ask_name": "Contender, halt! Before the bell, ring names matter — who're you tonight, kid?",
+    "name_react": "Ohh, {name}… now THAT is a contender's name. The crowd only I can hear loves it."
   },
   "templates": {
     "granted_strong": [
