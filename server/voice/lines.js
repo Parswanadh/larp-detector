@@ -49,12 +49,13 @@ export function personaStyle(scenario) {
     if (cc.name) parts.push(`Character: ${cc.name}`);
     if (cc.invitation) parts.push(`Invitation vibe: ${cc.invitation}`);
     if (cc.reason) parts.push(`Reason vibe: ${cc.reason}`);
+    if (Array.isArray(cc.persona_rules) && cc.persona_rules.length) parts.push(`Style rules: ${cc.persona_rules.join(' ')}`);
     if (Array.isArray(cc.facts) && cc.facts.length) parts.push(`Facts (style only): ${cc.facts.join('; ')}`);
   }
   if (scenario?.name) parts.push(`Persona/setting: ${scenario.name}`);
   if (scenario?.script?.intro) parts.push(`Opening style: ${scenario.script.intro}`);
   if (scenario?.script?.ask_topic) parts.push(`Asking style: ${scenario.script.ask_topic}`);
-  return parts.join('\n').slice(0, 1200);
+  return parts.join('\n').slice(0, 2000);
 }
 
 function withBudget(promiseFn, ms, signal) {

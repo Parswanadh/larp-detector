@@ -94,13 +94,19 @@ function validateScenarioObject(body, {partial=false, existing=null}={}) {
     if(cc===null) out.character_card=null;
     else if(!isObj(cc)) errors.push({field:'character_card',message:'must be an object or null'});
     else {
-      for(const k of Object.keys(cc)) if(!['name','invitation','reason','facts'].includes(k)) errors.push({field:`character_card.${k}`,message:'unknown field'});
+      for(const k of Object.keys(cc)) if(!['name','invitation','reason','facts','persona_rules'].includes(k)) errors.push({field:`character_card.${k}`,message:'unknown field'});
       const n=reqStr(cc,'name','character_card.name',120,1), inv=reqStr(cc,'invitation','character_card.invitation',500,1), rs=reqStr(cc,'reason','character_card.reason',500,1);
       let facts=[];
       if(!Array.isArray(cc.facts)||cc.facts.length<1||cc.facts.length>10||cc.facts.some(f=>typeof f!=='string'||!f.trim()))
         errors.push({field:'character_card.facts',message:'must be 1-10 non-empty strings'});
       else facts=cc.facts.map(f=>f.trim());
-      out.character_card={name:n,invitation:inv,reason:rs,facts};
+      let personaRules;
+      if('persona_rules' in cc){
+        if(!Array.isArray(cc.persona_rules)||cc.persona_rules.length>12||cc.persona_rules.some(f=>typeof f!=='string'||!f.trim()||f.length>400))
+          errors.push({field:'character_card.persona_rules',message:'must be 0-12 non-empty strings (<=400 chars); admin-only, never shown to players'});
+        else personaRules=cc.persona_rules.map(f=>f.trim());
+      }
+      out.character_card={name:n,invitation:inv,reason:rs,facts,...(personaRules&&personaRules.length?{persona_rules:personaRules}:{})};
     }
   }
   const checkScript=(script, fieldPrefix='script')=>{

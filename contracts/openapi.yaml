@@ -3405,6 +3405,16 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "persona_rules": {
+            "type": "array",
+            "description": "Admin-only LLM style instructions for the character. NEVER present in public responses (GET /scenarios/random, sessions).",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
           }
         }
       },

@@ -133,9 +133,15 @@ export function rowToScenario(row) {
     templates: JSON.parse(row.templates_json),
   };
 }
+// `persona_rules` are LLM style instructions: admin-only, NEVER sent to players (briefing UI showed them once).
+export function publicCard(cc) {
+  if (!cc || typeof cc !== 'object') return cc ?? null;
+  const { persona_rules, ...rest } = cc; // eslint-disable-line no-unused-vars
+  return rest;
+}
 export function publicScenario(s) {
   return {
-    scenario_id: s.id, name: s.name, mission: s.mission, character_card: s.character_card ?? null,
+    scenario_id: s.id, name: s.name, mission: s.mission, character_card: publicCard(s.character_card),
     script: {
       intro: s.script.intro, ask_topic: s.script.ask_topic,
       thinking: s.script.thinking, judging_lines: s.script.judging_lines,
