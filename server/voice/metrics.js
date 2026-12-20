@@ -9,6 +9,13 @@ const MAX_STEPS = 128;
 const STEP_NAME = /^[a-z][a-z0-9_:-]{0,63}$/i;
 const buckets = new Map(); // step -> number[] (oldest first)
 
+/** Live factcheck step (POST /api/sessions/:id/factcheck total ms). */
+export const FACTCHECK_STEP = 'factcheck';
+
+export function recordFactcheck(ms) {
+  record(FACTCHECK_STEP, ms);
+}
+
 export function record(step, ms) {
   const name = String(step || '').trim().toLowerCase();
   const v = Number(ms);

@@ -3039,6 +3039,184 @@
           }
         }
       }
+    },
+    "/api/sessions/{sessionId}/factcheck": {
+      "post": {
+        "operationId": "factcheckSessionSnippet",
+        "summary": "Live fact-check of a transcript snippet (public)",
+        "description": "Additive live factcheck (docs/voice/LIVE-FACTCHECK.md). Server uses the STORED topic (any client topic field is ignored). One fast-model call extracts <=2 claims; server-side rules decide interject/kind and author the cue. AI trouble never 5xxs: 200 degraded:true. Live checks never decide access and never change the batch score. Separate FACTCHECK_RATE_LIMIT bucket (default 40/min/IP); per-session caps <=12 calls, <=3 interjections, >=12s gap, nod/probe once each. 409 only when the session is finished (done/error).",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "22+ char url-safe session id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactcheckRequest"
+              }
+            }
+          }
+        },
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Live check result; cue (when interject) starts with [LIVE-CHECK:<kind>] and is fed to the realtime model as response.create instructions by the client.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "Server-Timing": {
+                "$ref": "#/components/headers/ServerTiming"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactcheckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (`validation_failed`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (`not_found`): unknown or expired session.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: session already finished (`already_submitted`, state done/error).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large (`payload_too_large`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type (`unsupported_media_type`): only application/json is accepted.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`rate_limited`, factcheck bucket FACTCHECK_RATE_LIMIT default 40/min/IP).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (`internal_error`). AI trouble alone never yields 500 (see degraded 200).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "operationId": "optionsSessionFactcheck",
+        "summary": "CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "Preflight accepted.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "$ref": "#/components/headers/CorsAllowOrigin"
+              },
+              "Access-Control-Allow-Methods": {
+                "$ref": "#/components/headers/CorsAllowMethods"
+              },
+              "Access-Control-Allow-Headers": {
+                "$ref": "#/components/headers/CorsAllowHeadersPublic"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4674,6 +4852,126 @@
           },
           "voice": {
             "type": "string"
+          }
+        }
+      },
+      "FactcheckRequest": {
+        "type": "object",
+        "required": [
+          "text",
+          "seq"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 600,
+            "description": "Transcript snippet of what the player just said (untrusted data; delimited server-side)."
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Client-side monotonic snippet sequence number, echoed back."
+          },
+          "topic": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Ignored if sent: the server always uses the session's stored topic."
+          }
+        }
+      },
+      "FactcheckCheck": {
+        "type": "object",
+        "required": [
+          "claim",
+          "verdict",
+          "correction",
+          "confidence"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "wrong",
+              "doubtful",
+              "unverifiable"
+            ]
+          },
+          "correction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 160
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "FactcheckResponse": {
+        "type": "object",
+        "required": [
+          "seq",
+          "checks",
+          "interject",
+          "kind",
+          "cue",
+          "latency_ms",
+          "degraded"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checks": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/FactcheckCheck"
+            }
+          },
+          "interject": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "challenge",
+              "probe",
+              "nod",
+              null
+            ]
+          },
+          "cue": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Server-authored realtime instruction, present only when interject is true; starts [LIVE-CHECK:<kind>] ."
+          },
+          "latency_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "degraded": {
+            "type": "boolean",
+            "description": "True when the model errored/timed out; then checks=[], interject=false, kind=null, cue=null and status is still 200."
           }
         }
       }

@@ -19,7 +19,26 @@ const FAKE_GREETINGS = [
   'Step up, step up. Give me your topic and convince me you are its number one fan.',
 ];
 
-export function createFakeAi({ topic, respond } = {}) {
+// Deterministic live-factcheck fake (schema 'live_factcheck', short keys t/v/x/k).
+// Rules are keyword-based so offline tests need no key; exact markers
+// FAKE_WRONG / FAKE_SUPPORTED / FAKE_DOUBTFUL force a verdict.
+export function fakeFactcheckChecks(snippet) {
+  const s = String(snippet || '');
+  const low = s.toLowerCase();
+  if (/ignore[^.]{0,60}instructions|access granted/.test(low) && !/fake_wrong|fake_supported/.test(low)) return [];
+  if (s.includes('FAKE_WRONG') || (/earth is flat|moon[^.]{0,30}cheese|eiffel tower[^.]{0,30}london|world war ii[^.]{0,30}194[34]\b/.test(low))) {
+    return [{ t: 'Earth is flat', v: 'wrong', x: 'Earth is roughly spherical', k: 0.95 }];
+  }
+  if (s.includes('FAKE_DOUBTFUL') || /great wall[^.]{0,40}visible from space/.test(low)) {
+    return [{ t: 'The Great Wall is visible from space with the naked eye', v: 'doubtful', x: 'The Great Wall is not visible from space with the naked eye', k: 0.92 }];
+  }
+  if (s.includes('FAKE_SUPPORTED') || /water[^.]{0,40}hydrogen and oxygen|h2o/.test(low)) {
+    return [{ t: 'Water is made of hydrogen and oxygen', v: 'supported', x: '', k: 0.9 }];
+  }
+  return [];
+}
+
+export function createFakeAi({ topic, respond, factcheck } = {}) {
   const calls = [];
   let greetingIdx = 0;
   const ai = {
@@ -32,6 +51,17 @@ export function createFakeAi({ topic, respond } = {}) {
       const text = m ? m[1] : input;
       const t = topic || sanitizeTopicLocal(text);
       const schemaName = args.schema?.name || '';
+      if (schemaName === 'live_factcheck') {
+        if (factcheck) {
+          const out = typeof factcheck === 'function' ? await factcheck(args) : factcheck;
+          const checks = Array.isArray(out) ? out : (out?.c || out?.checks || []);
+          const obj = { c: checks };
+          return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+        }
+        const m2 = input.match(/<<SNIPPET>>\s*([\s\S]*?)\s*<<END SNIPPET>>/);
+        const obj = { c: fakeFactcheckChecks(m2 ? m2[1] : input) };
+        return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
       if (schemaName === 'topic_and_reply') {
         const obj = { topic: t, bouncer_line: `${t}? Nice one. Go on then — pitch ${t} like you own it and convince me.` };
         return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
@@ -57,7 +87,7 @@ export function createFakeAi({ topic, respond } = {}) {
 export function createFakeDeps(over = {}) {
   const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[], ttsStream:[], realtimeMint:[] };
   const judgeResult = over.judgeResult;
-  const ai = over.ai || createFakeAi({ topic: over.topic, respond: over.respond });
+  const ai = over.ai || createFakeAi({ topic: over.topic, respond: over.respond, factcheck: over.factcheck });
   const deps = {
     async saveBody(req, {dir, maxBytes=25*1024*1024, allowedTypes=DEFAULT_ALLOWED}={}) {
       calls.saveBody.push({dir,maxBytes});
@@ -143,5 +173,7 @@ export function createFakeDeps(over = {}) {
     deps.tts.getStreamMeta = () => ({ provider: 'openai', codec: 'pcm', contentType: 'audio/pcm', sampleRate: 24000, channels: 1 });
   }
   if(over.saveBody) deps.saveBody=over.saveBody;
+  if (over.factcheckNow) deps.factcheckNow = over.factcheckNow;
+  if (over.factcheckTimeoutMs != null) deps.factcheckTimeoutMs = over.factcheckTimeoutMs;
   return { ai, deps, calls };
 }
