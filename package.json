@@ -1,0 +1,13 @@
+{
+  "name": "larp-detector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Detect bluffing (LARPing) from live speech: live bluff meter + reasoned report",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev:mock": "node admin/dev-mock.mjs",
+    "test": "node --test test/"
+  }
+}

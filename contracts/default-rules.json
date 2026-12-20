@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "note": "Seed rubric. Built-in rules can be disabled / re-weighted / edited by admins and restored with POST /api/rules/:id/reset. Each rule scores 0..1 where 0 = no bluff evidence and 1 = strong bluff evidence.",
+  "rules": [
+    {
+      "id": "vague-no-specifics",
+      "name": "Vague, no specifics",
+      "description": "Makes claims without concrete names, numbers, versions, steps or constraints.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 15,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Look for claims that stay abstract. Real experience usually contains specifics: tool or library names, versions, numbers, error messages, trade-offs, steps. Score 0 if most claims are specific and checkable; 0.5 if specifics appear only occasionally; 1 if nearly everything is generic and could apply to any project."
+    },
+    {
+      "id": "buzzword-stacking",
+      "name": "Buzzword stacking",
+      "description": "Strings jargon together without explaining it or uses terms incorrectly.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 12,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Look for dense jargon with no explanation of what it means or why it was used, or terms used in the wrong sense. Score 0 if jargon is used correctly and explained when relevant; 0.5 if some terms are dropped without substance; 1 if the speech is mostly buzzwords strung together."
+    },
+    {
+      "id": "factual-errors",
+      "name": "Factual or technical errors",
+      "description": "States things about the topic that are wrong, impossible or mutually inconsistent.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 20,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Check technical and factual claims about the topic against your knowledge. Quote each wrong claim and say what is correct. Score 0 if no errors; 0.5 for one or two notable errors or several small ones; 1 for fundamental errors that someone with real experience would not make. If unsure a claim is wrong, do not count it."
+    },
+    {
+      "id": "no-concrete-examples",
+      "name": "No concrete examples",
+      "description": "Cannot point to a real example, project, incident or personal experience.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 12,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Does the speaker ground the topic in a real, specific example (a project, a bug, a decision, a number from their own work)? Score 0 if there are multiple specific first-hand examples; 0.5 if there is one thin example; 1 if there are none, or examples are hypothetical ('you could...', 'people usually...')."
+    },
+    {
+      "id": "shallow-depth",
+      "name": "Shallow depth",
+      "description": "Stays at the surface and never explains how or why something works.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 10,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Does the speaker explain mechanisms, causes, trade-offs or alternatives, or only state what things are called or do at a headline level? Score 0 if they go multiple levels deep; 0.5 if they go one level deep; 1 if they never go beyond headlines."
+    },
+    {
+      "id": "internal-contradiction",
+      "name": "Self-contradiction",
+      "description": "Contradicts something they said earlier in the same talk.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 10,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Compare statements across the whole talk. Quote both sides of any contradiction (e.g. changed numbers, order of events, tool choices). Score 0 for no contradictions; 0.5 for one soft inconsistency; 1 for clear, repeated contradictions."
+    },
+    {
+      "id": "deflection-topic-drift",
+      "name": "Deflection / topic drift",
+      "description": "Avoids the topic, changes the subject, or answers a different question.",
+      "category": "content",
+      "signal": "transcript",
+      "weight": 8,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Does the speaker stay on the assigned topic? Look for pivots to adjacent, easier subjects, filler stories, or restating the topic name instead of saying something about it. Score 0 if on-topic throughout; 0.5 if they drift for a noticeable stretch; 1 if they mostly avoid the topic."
+    },
+    {
+      "id": "overconfidence-mismatch",
+      "name": "Overconfidence vs. support",
+      "description": "Makes absolute claims ('always', 'obviously', 'trust me') without backing them up.",
+      "category": "delivery",
+      "signal": "transcript",
+      "weight": 8,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Look for absolute or authority-asserting language ('always', 'never', 'obviously', 'trust me', 'everyone knows') that is not backed by reasons or evidence. Score 0 if confidence matches the support given; 0.5 if there is some unsupported certainty; 1 if confidence is high and support is missing throughout."
+    },
+    {
+      "id": "hesitation-on-technical-claims",
+      "name": "Hesitation on technical claims",
+      "description": "Fillers, long pauses or restarts concentrated right before technical claims.",
+      "category": "delivery",
+      "signal": "audio",
+      "weight": 5,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Using timing and filler words, check whether hesitation clusters around technical claims rather than being spread evenly. Hesitation alone is weak evidence (nerves look the same), so keep scores low unless the clustering is strong. Score 0 for even delivery; 0.5 for some clustering; 1 for strong, repeated clustering."
+    },
+    {
+      "id": "scripted-or-recited",
+      "name": "Scripted / recited delivery",
+      "description": "Sounds read out or memorised: flat rhythm, textbook phrasing, no natural corrections.",
+      "category": "delivery",
+      "signal": "audio",
+      "weight": 5,
+      "enabled": true,
+      "builtin": true,
+      "prompt": "Does the delivery sound read from a script or recited from memory (uniform rhythm, definition-style sentences, no self-corrections, no natural asides)? Weak evidence on its own. Score 0 for natural speech; 0.5 if unclear; 1 for clearly recited text."
+    },
+    {
+      "id": "facial-incongruence",
+      "name": "Facial / gaze incongruence (experimental)",
+      "description": "Expression or gaze that does not match what is being said. Video only, off by default.",
+      "category": "video",
+      "signal": "video",
+      "weight": 3,
+      "enabled": false,
+      "builtin": true,
+      "prompt": "Video only. Note moments where expression or gaze clearly conflicts with the content (e.g. looking away while asserting a precise fact, laughing at an unfunny claim). Facial cues are very weak evidence of bluffing, so never let this rule drive a verdict by itself. Score 0 if none, 1 only for repeated, clear incongruence."
+    }
+  ]
+}
