@@ -165,9 +165,14 @@ export function factsBlock(facts = {}) {
 export function fallbackGreeting(scenario) {
   const intro = String(scenario?.script?.intro || "Halt. I'm the bouncer.").trim();
   const ask = String(scenario?.script?.ask_topic || "What's your topic?").trim();
-  const combined = cleanLine(`${intro} ${ask}`, { maxChars: 240 }) ||
-    `${intro} ${ask}`.replace(/\s+/g, ' ').trim().slice(0, 240);
-  return combined;
+  // SV-11: never return the raw admin text when cleanLine rejects it — a
+  // leaky/compromised script must not reach TTS verbatim. Fall back to the
+  // individually-clean fragments, else a fixed safe string.
+  const combined = cleanLine(`${intro} ${ask}`, { maxChars: 240 });
+  if (combined) return combined;
+  const parts = [cleanLine(intro, { maxChars: 240 }), cleanLine(ask, { maxChars: 240 })].filter(Boolean);
+  if (parts.length) return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  return "Halt. I'm the bouncer. What's your topic?";
 }
 
 export async function generateGreeting({ ai, scenario, models, timeoutMs = 2500 } = {}) {
