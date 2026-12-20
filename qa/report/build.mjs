@@ -14,6 +14,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { collectHofChecks } from './hof-section.mjs';
 
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -112,7 +113,7 @@ export function slowNotes(latency, extra = {}) {
 }
 
 // ---------------- renderer ----------------
-const SECTIONS = ['INFRA', 'BROWSER', 'GAME API', 'REALTIME', 'ADMIN', 'LATENCY'];
+const SECTIONS = ['INFRA', 'BROWSER', 'GAME API', 'REALTIME', 'ADMIN', 'HALL OF FAME', 'LATENCY'];
 const NOT_VERIFIED = [
   'Real GPU desktop Chrome / Opera GX rendering (this run uses SwiftShader software WebGL + a WebGL-off config).',
   'Audible voice quality — automated agents cannot hear; Sarvam vs OpenAI voice timbre is untested by ear.',
@@ -122,6 +123,7 @@ const NOT_VERIFIED = [
   'Admin auth behind Cloudflare Access on the public domain (checks here use the bearer token directly).',
   "The realtime model's wording quality and persona judgement (protocol events are recorded, prose is not graded).",
   'Live fact-check accuracy beyond a 4-snippet sample, even when the endpoint exists.',
+  'Hall of Fame on a real GPU/phone and real camera/mic (city screenshots here use Chromium fake media, SwiftShader WebGL or WebGL-off).',
   'Whether a human finds the bouncer convincing, fair or fun — only the server decision is recorded.',
 ];
 function sectionStatus(checks, sec) {
@@ -617,6 +619,13 @@ async function runAll(args) {
   } else {
     add(mk('ADMIN', 'admin.latency', 'Admin checks', 'Admin latency/scenarios with --admin-token-file', 'SKIP', 'No --admin-token-file given (path-only convention; token is read inside the script when provided)', null, {}, 'not run'));
   }
+
+  // ---- 5b HALL OF FAME (pluggable section, qa/report/hof-section.mjs) ----
+  try {
+    let hofToken = null;
+    if (args.adminTokenFile) { try { hofToken = (await readFile(args.adminTokenFile, 'utf8')).trim() || null; } catch { /* */ } }
+    for (const c of await collectHofChecks({ base, adminToken: hofToken })) add(c);
+  } catch (e) { add(mk('HALL OF FAME', 'hof.collect', 'Hall of Fame checks', 'Section collector runs', 'FAIL', String(e.message || e), null)); }
 
   // ---- 6 LATENCY ----
   let budgets = null;
