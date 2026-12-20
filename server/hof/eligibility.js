@@ -25,7 +25,7 @@ export function resolveClaimSecret(opts = {}) {
       : resolve('data/hof');
   const key = String(dir);
   if (_cachedSecret && _cachedKey === key) return _cachedSecret;
-  const file = join(dir, 'secret.key');
+  const file = join(dir, 'secret'); // §16.5: data/hof/secret (0600)
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (existsSync(file)) {
@@ -96,6 +96,13 @@ export function claimHashForSession(secret, sessionId) {
   return createHmac('sha256', String(secret)).update(`hof-claim:${sessionId}`, 'utf8').digest('hex');
 }
 export function sha256Of(x) { return createHash('sha256').update(String(x)).digest('hex'); }
+
+/** §16.5: ip_hash = HMAC(daily_key, ip), daily_key = HMAC(server_secret, utc_date). */
+export function dailyIpHash(secret, ip, nowMs = Date.now()) {
+  const day = new Date(Number(nowMs)).toISOString().slice(0, 10);
+  const dailyKey = createHmac('sha256', String(secret)).update(day, 'utf8').digest();
+  return createHmac('sha256', dailyKey).update(String(ip), 'utf8').digest('hex');
+}
 
 /**
  * Pure eligibility check.

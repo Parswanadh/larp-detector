@@ -20,7 +20,7 @@ import { sanitizeSpokenTopic, containsForbiddenCueText } from '../voice/cue-sani
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
   extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, reviewLineFacts, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 import { pickBand } from '../scoring/decide.js';
-import { ensureHofDb as _ensureHofDb, deleteHofPlayer as _delHofPlayer, getHofPlayer as _hofPlayerRow, getHofSettings as _hofSettings, isHofEnabled as _isHofEnabled } from '../hof/db.js';
+import { ensureHofDb as _ensureHofDb, deleteHofPlayer as _delHofPlayer, getHofPlayer as _hofPlayerRow, getHofSettings as _hofSettings, imageModerationEnabled as _hofImgMod, isHofEnabled as _isHofEnabled } from '../hof/db.js';
 import { checkEligibility as _hofElig, mintClaim as _hofMint, resolveClaimSecret as _hofSecret } from '../hof/eligibility.js';
 import { hofSpeakLine as _hofSpeakLine } from '../hof/player.js';
 
@@ -746,7 +746,7 @@ export function createGameHandler(opts={}) {
                 _ensureHofDb(db);
                 const _hs = _hofSettings(db);
                 const _he = _hofElig({ session: row, access: rep.access, score, required, decision_reason, report: rj, effectiveMinScore: _hs.min_score, nowMs: hofNow() });
-                _doneBody.hof = { eligible: _he.eligible, min_score: _he.min_score };
+                _doneBody.hof = { eligible: _he.eligible, min_score: _he.min_score, image_moderation: (typeof _hofOpts.imageModeration === 'boolean' ? _hofOpts.imageModeration : (typeof opts.hofImageModeration === 'boolean' ? opts.hofImageModeration : _hofImgMod())) };
                 if (_he.eligible) _doneBody.hof.claim = _hofMint({ sessionId: row.id, score, secret: hofSecret(), nowMs: hofNow() });
               } catch {}
             }

@@ -9,11 +9,11 @@ import { isAuthorized } from '../auth.js';
 import { RateLimiter, clientIp, createAuthFailureLimiter } from '../game/limits.js';
 import { record as recordLatency } from '../voice/metrics.js';
 import {
-  audit, ensureHofDb, getHofPlayer, getHofSettings, hofSetting, isHofEnabled, setHofSetting, sha256Hex,
+  audit, ensureHofDb, getHofPlayer, getHofSettings, hofSetting, imageModerationEnabled, isHofEnabled, setHofSetting, sha256Hex,
 } from './db.js';
 import { sanitizePlayerName, MYSTERY_NAME } from './name.js';
 import {
-  checkEligibility, claimHashForSession, computeResultScore, resolveClaimSecret, verifyClaim,
+  checkEligibility, claimHashForSession, computeResultScore, dailyIpHash, resolveClaimSecret, verifyClaim,
 } from './eligibility.js';
 import { BoardCache, BOARDS, decodeAdminCursor, encodeCursor, fetchBoard, publicEntry, rankEstimate } from './ranking.js';
 import { purgeExpired, startRetentionJob } from './retention.js';
@@ -85,9 +85,10 @@ export function createHofHandler(opts = {}) {
     if (retention || !isEnabled()) return;
     try {
       retention = startRetentionJob(db, {
-        nowMs: nowFn(),
-        retentionDays: getHofSettings(db).retention_days,
         photosDir,
+        // re-read now/settings on every hourly run (testable purge function)
+        nowMs: () => nowFn(),
+        retentionDays: () => getHofSettings(db).retention_days,
         intervalMs: opts.retentionIntervalMs ?? 3600_000,
       });
     } catch {}
@@ -227,12 +228,20 @@ export function createHofHandler(opts = {}) {
           today = db.prepare("SELECT COUNT(*) n FROM hof_entries WHERE status='approved' AND is_seed=0 AND created_at >= ?").get(cutoff).n;
           top = db.prepare("SELECT MAX(score) m FROM hof_entries WHERE status='approved' AND is_seed=0").get()?.m ?? null;
         } catch {}
-        return sendJson(res, 200, { total, today, top_score: top, enabled: isEnabled() });
+        const s = settings();
+        return sendJson(res, 200, {
+          total, today, top_score: top, enabled: isEnabled(),
+          retention_days: s.retention_days,
+          image_moderation: typeof opts.imageModeration === 'boolean' ? opts.imageModeration : imageModerationEnabled(),
+          photos_enabled: s.photos_enabled,
+          contact: s.contact,
+        });
       }
       // GET /api/hof/photos/:id.jpg
       if (method === 'GET' && rest.length === 3 && rest[1] === 'photos') {
         const m = /^([A-Za-z0-9_-]+)\.jpg$/.exec(rest[2]);
         if (!m) throw notFound();
+        if (!settings().photos_enabled) throw new ApiError(403, 'forbidden', 'Photos are disabled');
         const row = db.prepare('SELECT * FROM hof_entries WHERE id=?').get(m[1]);
         const adminOk = row && row.status !== 'approved' && isAuthorized(req, adminToken);
         if (!row || (row.status !== 'approved' && !adminOk)) throw notFound();
@@ -242,7 +251,7 @@ export function createHofHandler(opts = {}) {
         try { data = await readFile(join(photosDir, String(row.photo_path).split(/[\\/]/).pop())); }
         catch { throw notFound(); }
         const etag = `"${/^[a-f0-9]{64}$/.test(sha) ? sha : createHash('sha256').update(data).digest('hex')}"`;
-        res.setHeader('Cache-Control', 'public, max-age=3600, immutable');
+        res.setHeader('Cache-Control', 'public, max-age=300'); // §16.4: content-hash path, NOT immutable
         res.setHeader('ETag', etag);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Type', 'image/jpeg');
@@ -303,7 +312,9 @@ export function createHofHandler(opts = {}) {
         for (const k of ['photo', 'age18']) if (body.consent[k] !== undefined && typeof body.consent[k] !== 'boolean') throw bad([{ field: `consent.${k}`, message: 'must be a boolean' }]);
         const wantPhoto = body.consent.photo === true;
         const age18 = body.consent.age18 === true;
+        // §16.1: age18 true iff a photo will be uploaded (400 per field)
         if (wantPhoto && !age18) throw bad([{ field: 'consent.age18', message: 'age18 consent is required for a photo' }]);
+        if (!wantPhoto && age18) throw bad([{ field: 'consent.age18', message: 'age18 consent is only for photo entries' }]);
 
         const s = settings();
         const sec = secret();
@@ -321,7 +332,7 @@ export function createHofHandler(opts = {}) {
         const ver = verifyClaim({ sessionId: body.session_id, score: v.score, claim: body.claim, secret: sec, nowMs: nowFn() });
         if (!ver.ok) throw new ApiError(403, 'not_eligible', 'Invalid or expired claim');
         // per-IP daily cap (soft)
-        const ipHash = sha256Hex(clientIp(req));
+        const ipHash = dailyIpHash(sec, clientIp(req), nowFn()); // §16.5 daily-rotated HMAC
         const dayCutoff = new Date(nowFn() - 24 * 3600 * 1000).toISOString();
         const todayCount = db.prepare('SELECT COUNT(*) n FROM hof_entries WHERE ip_hash=? AND is_seed=0 AND created_at>=?').get(ipHash, dayCutoff).n;
         if (todayCount >= s.per_ip_daily_cap) { res.setHeader('Retry-After', '3600'); throw new ApiError(429, 'rate_limited', 'Daily Hall of Fame limit reached'); }
@@ -370,8 +381,9 @@ export function createHofHandler(opts = {}) {
         if (!row) { await discardBody(req).catch(() => {}); throw notFound(); }
         if (!ownerTokenOk(row, presentedOwner(req))) { await discardBody(req).catch(() => {}); throw new ApiError(403, 'forbidden', 'Owner token required'); }
         if (['removed', 'rejected'].includes(row.status)) { await discardBody(req).catch(() => {}); throw new ApiError(409, 'conflict', 'Entry is not accepting photos'); }
+        if (!settings().photos_enabled) { await discardBody(req).catch(() => {}); throw new ApiError(403, 'forbidden', 'Photos are disabled'); }
         const consent = safeParse(row.consent_json);
-        if (!(consent.photo === true && consent.age18 === true)) { await discardBody(req).catch(() => {}); throw bad([{ field: 'consent', message: 'photo consent is required' }]); }
+        if (!(consent.photo === true && consent.age18 === true)) { await discardBody(req).catch(() => {}); throw new ApiError(403, 'forbidden', 'Photo consent is required'); }
         if ((row.photo_count || 0) >= 3) { await discardBody(req).catch(() => {}); res.setHeader('Retry-After', '3600'); throw new ApiError(429, 'rate_limited', 'Photo upload limit reached for this entry'); }
         const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         if (!PHOTO_TYPES.includes(ct)) { await discardBody(req).catch(() => {}); throw new ApiError(415, 'unsupported_media_type', 'Unsupported media type'); }
@@ -430,11 +442,12 @@ export function createHofHandler(opts = {}) {
           photo_review: s.photo_review, auto_approve_text: s.auto_approve_text,
           retention_days: s.retention_days, per_ip_daily_cap: s.per_ip_daily_cap,
           name_blocklist: s.name_blocklist,
+          photos_enabled: s.photos_enabled, persist_owner_token: s.persist_owner_token, contact: s.contact,
         });
       }
       if (method === 'PUT') {
         const body = await readJson(req);
-        const allowed = ['enabled', 'min_score', 'board_size', 'photo_review', 'auto_approve_text', 'retention_days', 'per_ip_daily_cap', 'name_blocklist'];
+        const allowed = ['enabled', 'min_score', 'board_size', 'photo_review', 'auto_approve_text', 'retention_days', 'per_ip_daily_cap', 'name_blocklist', 'photos_enabled', 'persist_owner_token', 'contact'];
         const errors = [];
         for (const k of Object.keys(body)) if (!allowed.includes(k)) errors.push({ field: k, message: 'unknown field' });
         if (!Object.keys(body).length) errors.push({ field: '(body)', message: 'at least one field is required' });
@@ -446,6 +459,9 @@ export function createHofHandler(opts = {}) {
         if ('retention_days' in body && (!Number.isInteger(body.retention_days) || body.retention_days < 1 || body.retention_days > 3650)) errors.push({ field: 'retention_days', message: 'must be an integer 1-3650' });
         if ('per_ip_daily_cap' in body && (!Number.isInteger(body.per_ip_daily_cap) || body.per_ip_daily_cap < 1 || body.per_ip_daily_cap > 1000)) errors.push({ field: 'per_ip_daily_cap', message: 'must be an integer 1-1000' });
         if ('name_blocklist' in body && (!Array.isArray(body.name_blocklist) || body.name_blocklist.length > 200 || body.name_blocklist.some((x) => typeof x !== 'string' || [...x].length > 64))) errors.push({ field: 'name_blocklist', message: 'must be an array of up to 200 strings of at most 64 chars' });
+        if ('photos_enabled' in body && typeof body.photos_enabled !== 'boolean') errors.push({ field: 'photos_enabled', message: 'must be a boolean' });
+        if ('persist_owner_token' in body && typeof body.persist_owner_token !== 'boolean') errors.push({ field: 'persist_owner_token', message: 'must be a boolean' });
+        if ('contact' in body && body.contact !== null && (typeof body.contact !== 'string' || [...body.contact].length > 200)) errors.push({ field: 'contact', message: 'must be a string of at most 200 characters or null' });
         if (errors.length) throw bad(errors);
         for (const k of allowed) if (k in body) setHofSetting(db, k, k === 'name_blocklist' ? body[k].map((x) => x.trim()).filter(Boolean) : body[k]);
         audit(db, { actor: 'admin', action: 'settings_updated', at: nowIso() });
@@ -455,6 +471,7 @@ export function createHofHandler(opts = {}) {
           photo_review: s.photo_review, auto_approve_text: s.auto_approve_text,
           retention_days: s.retention_days, per_ip_daily_cap: s.per_ip_daily_cap,
           name_blocklist: s.name_blocklist,
+          photos_enabled: s.photos_enabled, persist_owner_token: s.persist_owner_token, contact: s.contact,
         });
       }
       throw notFound();

@@ -100,6 +100,12 @@ export function isHofEnabled(db, opts = {}) {
   return v === true || v === 1 || v === '1' || v === 'true';
 }
 
+/** HOF_IMAGE_MODERATION=1/true (env only, §9/§16.6). Default false. */
+export function imageModerationEnabled(env = process.env) {
+  const v = String(env?.HOF_IMAGE_MODERATION ?? '0').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
 export function getAccessThreshold(db) {
   try {
     const r = db.prepare("SELECT value FROM settings WHERE key='access_threshold'").get();
@@ -130,6 +136,10 @@ export function getHofSettings(db, { threshold } = {}) {
     retention_days: clampInt(hofSetting(db, 'retention_days', 180), 1, 3650, 180),
     per_ip_daily_cap: clampInt(hofSetting(db, 'per_ip_daily_cap', 5), 1, 1000, 5),
     name_blocklist: Array.isArray(block) ? block.filter((x) => typeof x === 'string').slice(0, 200) : [],
+    // §16 v1.1 decisions
+    photos_enabled: hofSetting(db, 'photos_enabled', true) !== false,
+    persist_owner_token: hofSetting(db, 'persist_owner_token', true) !== false,
+    contact: (() => { const c = hofSetting(db, 'contact', null); return typeof c === 'string' && c.trim() ? c.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) || null : null; })(),
   };
 }
 export function clampInt(v, lo, hi, fallback) {

@@ -72,13 +72,14 @@ export async function createServer(opts = {}) {
     greetingPool: opts.greetingPool, greetingPoolSize: opts.greetingPoolSize,
     greetingPoolConcurrency: opts.greetingPoolConcurrency, greetingPoolTimeoutMs: opts.greetingPoolTimeoutMs,
     greetingPoolBackoffBaseMs: opts.greetingPoolBackoffBaseMs, greetingPoolBackoffMaxMs: opts.greetingPoolBackoffMaxMs,
-    greetingPromptVersion: opts.greetingPromptVersion, hofEnabled: opts.hofEnabled, hofSecret: opts.hofSecret, hofSecretDir: opts.hofSecretDir, hofDataDir: opts.hofDataDir, hof: opts.hof });
+    greetingPromptVersion: opts.greetingPromptVersion, hofEnabled: opts.hofEnabled, hofSecret: opts.hofSecret, hofSecretDir: opts.hofSecretDir, hofDataDir: opts.hofDataDir, hofImageModeration: opts.hofImageModeration, hof: opts.hof });
   const hof = createHofHandler({ db, adminToken, corsOrigins: cors.corsOrigins,
     enabled: opts.hofEnabled ?? opts.hof?.enabled,
     secret: opts.hofSecret ?? opts.hof?.secret, secretDir: opts.hofSecretDir ?? opts.hof?.secretDir,
     dataDir: opts.hofDataDir ?? opts.hof?.dataDir, photosDir: opts.hofPhotosDir ?? opts.hof?.photosDir,
     processPhoto: opts.hofProcessPhoto ?? opts.hof?.processPhoto ?? deps?.processPhoto,
-    now: opts.hofNow ?? opts.hof?.now, authFailureLimiter: opts.hofAuthFailureLimiter });
+    now: opts.hofNow ?? opts.hof?.now, authFailureLimiter: opts.hofAuthFailureLimiter,
+    imageModeration: opts.hofImageModeration ?? opts.hof?.imageModeration });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

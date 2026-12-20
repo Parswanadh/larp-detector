@@ -144,6 +144,8 @@ describe('hof full flow (enabled, fakes)', () => {
 
     const stats = await ctx.call('GET', '/api/hof/stats', { token: null });
     assert.equal(stats.json.total, 1); assert.equal(stats.json.enabled, true);
+    assert.equal(stats.json.retention_days, 180); assert.equal(stats.json.image_moderation, false);
+    assert.equal(stats.json.photos_enabled, true); assert.equal(stats.json.contact, null);
 
     const metrics = await ctx.call('GET', '/api/admin/latency', { token: true });
     assert.ok(metrics.json.steps.hof_list, JSON.stringify(metrics.json.steps));
@@ -178,7 +180,8 @@ describe('hof full flow (enabled, fakes)', () => {
     const photo = await fetch(`${ctx.app.url}${up.json.photo_url}`);
     assert.equal(photo.status, 200);
     assert.equal(photo.headers.get('x-content-type-options'), 'nosniff');
-    assert.match(photo.headers.get('cache-control') || '', /immutable/);
+    assert.match(photo.headers.get('cache-control') || '', /max-age=300/);
+    assert.ok(!(photo.headers.get('cache-control') || '').includes('immutable'));
     await photo.arrayBuffer();
     // uploads 2 and 3 ok (each returns to pending under admin review), 4th capped
     for (const expect of [200, 200]) {
@@ -212,6 +215,7 @@ describe('hof full flow (enabled, fakes)', () => {
   test('admin: settings validate/update, list, seed+purge, export csv, owner delete', async () => {
     const s0 = await ctx.call('GET', '/api/admin/hof/settings', { token: true });
     assert.equal(s0.status, 200); assert.equal(s0.json.min_score, 65); assert.equal(s0.json.retention_days, 180);
+    assert.equal(s0.json.photos_enabled, true); assert.equal(s0.json.persist_owner_token, true); assert.equal(s0.json.contact, null);
     const bada = await ctx.call('PUT', '/api/admin/hof/settings', { body: { min_score: 101 }, token: true });
     assert.equal(bada.status, 400);
     const ok = await ctx.call('PUT', '/api/admin/hof/settings', { body: { min_score: 70, name_blocklist: ['zorpblat'] }, token: true });
@@ -297,7 +301,19 @@ describe('ranking boards, cursor, cache, retention', () => {
     mkdirSync(ctx.photosDir, { recursive: true });
     writeFileSync(join(ctx.photosDir, `${old.sha}.jpg`), Buffer.from('x'));
     const keep = insertEntry(ctx.app.db, { name: 'KeepMe', score: 70, createdMs: Date.now() - 1000 });
+    // §16.2: pending 14d / rejected 7d purged even though retention is 180d; approved 100d kept, ip nulled at 30d
+    const pend = insertEntry(ctx.app.db, { name: 'PendOld', score: 70, status: 'pending', createdMs: Date.now() - 15 * 86400000 });
+    const rej = insertEntry(ctx.app.db, { name: 'RejOld', score: 70, status: 'rejected', createdMs: Date.now() - 8 * 86400000 });
+    const appr100 = insertEntry(ctx.app.db, { name: 'Appr100', score: 70, createdMs: Date.now() - 100 * 86400000 });
+    ctx.app.db.prepare('UPDATE hof_entries SET ip_hash=? WHERE id=?').run('somehash', appr100.id);
+    ctx.app.db.prepare("INSERT INTO hof_audit(at,actor,action,entry_id,reason) VALUES(?,?,?,?,?)")
+      .run(new Date(Date.now() - 400 * 86400000).toISOString(), 'admin', 'entry_approved', null, null);
     const r = await purgeExpired(ctx.app.db, { retentionDays: 180, photosDir: ctx.photosDir });
+    assert.equal(ctx.app.db.prepare('SELECT COUNT(*) n FROM hof_entries WHERE id=?').get(pend.id).n, 0);
+    assert.equal(ctx.app.db.prepare('SELECT COUNT(*) n FROM hof_entries WHERE id=?').get(rej.id).n, 0);
+    assert.equal(ctx.app.db.prepare('SELECT COUNT(*) n FROM hof_entries WHERE id=?').get(appr100.id).n, 1);
+    assert.equal(ctx.app.db.prepare('SELECT ip_hash FROM hof_entries WHERE id=?').get(appr100.id).ip_hash, null);
+    assert.ok((r.audit_purged ?? 0) >= 1);
     assert.ok(r.purged >= 1);
     assert.ok(!existsSync(join(ctx.photosDir, `${old.sha}.jpg`)));
     assert.equal(ctx.app.db.prepare('SELECT COUNT(*) n FROM hof_entries WHERE id=?').get(old.id).n, 0);
@@ -341,6 +357,40 @@ describe('flag off: 404 everywhere, result shape unchanged, no tables', () => {
     assert.equal((await ctx.call('GET', '/api/admin/hof/settings', { token: true })).status, 404);
     const tables = ctx.app.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'hof%'").all();
     assert.deepEqual(tables, []);
+  });
+});
+
+describe('§16 consent + photos_enabled', () => {
+  test('age18 iff photo (400 per field); photo without consent 403; photos_enabled=false 403', async () => {
+    const ctx = await boot({ hofEnabled: true });
+    try {
+      const sid = insertDoneSession(ctx.app.db, { bluff: 5 });
+      const res = await ctx.call('GET', `/api/sessions/${sid}/result`, { token: null });
+      assert.equal(res.json.hof.image_moderation, false);
+      const claim = res.json.hof.claim;
+      const iffBad = await ctx.call('POST', '/api/hof/entries', { body: { session_id: sid, claim, consent: { display: true, photo: false, age18: true } }, token: null });
+      assert.equal(iffBad.status, 400);
+      assert.equal(iffBad.json.details[0].field, 'consent.age18');
+      const created = await ctx.call('POST', '/api/hof/entries', { body: { session_id: sid, claim, consent: { display: true, photo: false, age18: false } }, token: null });
+      assert.equal(created.status, 201, created.text);
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('x'), Buffer.from([0xff, 0xd9])]);
+      const noConsentUpload = await ctx.call('POST', `/api/hof/entries/${created.json.entry_id}/photo`, { raw: jpeg, contentType: 'image/jpeg', token: null, owner: created.json.owner_token });
+      assert.equal(noConsentUpload.status, 403);
+      // reporting endpoint is NOT built (§16.7)
+      const report = await ctx.call('POST', `/api/hof/entries/${created.json.entry_id}/report`, { body: {}, token: null });
+      assert.equal(report.status, 404);
+
+      const sid2 = insertDoneSession(ctx.app.db, { bluff: 5 });
+      const res2 = await ctx.call('GET', `/api/sessions/${sid2}/result`, { token: null });
+      const c2 = await ctx.call('POST', '/api/hof/entries', { body: { session_id: sid2, claim: res2.json.hof.claim, consent: { display: true, photo: true, age18: true } }, token: null });
+      assert.equal(c2.status, 201, c2.text);
+      const off = await ctx.call('PUT', '/api/admin/hof/settings', { body: { photos_enabled: false, contact: 'events@example.com', persist_owner_token: false }, token: true });
+      assert.equal(off.status, 200); assert.equal(off.json.photos_enabled, false); assert.equal(off.json.contact, 'events@example.com');
+      const up = await ctx.call('POST', `/api/hof/entries/${c2.json.entry_id}/photo`, { raw: jpeg, contentType: 'image/jpeg', token: null, owner: c2.json.owner_token });
+      assert.equal(up.status, 403);
+      const stats = await ctx.call('GET', '/api/hof/stats', { token: null });
+      assert.equal(stats.json.photos_enabled, false); assert.equal(stats.json.contact, 'events@example.com');
+    } finally { await ctx.cleanup(); }
   });
 });
 
