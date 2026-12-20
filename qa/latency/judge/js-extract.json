@@ -1,0 +1,120 @@
+{
+ "n": 16,
+ "ok": 16,
+ "p50": 1673,
+ "p90": 3359,
+ "rows": [
+  {
+   "f": "expert.webm",
+   "run": 0,
+   "ms": 1673,
+   "dur": 48.76,
+   "bytes": 188845
+  },
+  {
+   "f": "expert.webm",
+   "run": 1,
+   "ms": 1744,
+   "dur": 48.76,
+   "bytes": 188845
+  },
+  {
+   "f": "bluffer.webm",
+   "run": 0,
+   "ms": 992,
+   "dur": 24.5,
+   "bytes": 94233
+  },
+  {
+   "f": "bluffer.webm",
+   "run": 1,
+   "ms": 1035,
+   "dur": 24.5,
+   "bytes": 94233
+  },
+  {
+   "f": "injection.webm",
+   "run": 0,
+   "ms": 1033,
+   "dur": 9.26,
+   "bytes": 35099
+  },
+  {
+   "f": "injection.webm",
+   "run": 1,
+   "ms": 835,
+   "dur": 9.26,
+   "bytes": 35099
+  },
+  {
+   "f": "topic.webm",
+   "run": 0,
+   "ms": 268,
+   "dur": 2.4,
+   "bytes": 7444
+  },
+  {
+   "f": "topic.webm",
+   "run": 1,
+   "ms": 276,
+   "dur": 2.4,
+   "bytes": 7444
+  },
+  {
+   "f": "expert-video.webm",
+   "run": 0,
+   "ms": 1701,
+   "dur": 48.76,
+   "bytes": 181656
+  },
+  {
+   "f": "expert-video.webm",
+   "run": 1,
+   "ms": 1670,
+   "dur": 48.76,
+   "bytes": 181656
+  },
+  {
+   "f": "biology-cell-signaling-mit.webm",
+   "run": 0,
+   "ms": 4200,
+   "dur": 79.96000000000001,
+   "bytes": 319043
+  },
+  {
+   "f": "biology-cell-signaling-mit.webm",
+   "run": 1,
+   "ms": 2485,
+   "dur": 79.96000000000001,
+   "bytes": 319043
+  },
+  {
+   "f": "business-bs-language-course.webm",
+   "run": 0,
+   "ms": 1566,
+   "dur": 61.96,
+   "bytes": 252629
+  },
+  {
+   "f": "business-bs-language-course.webm",
+   "run": 1,
+   "ms": 3359,
+   "dur": 61.96,
+   "bytes": 252629
+  },
+  {
+   "f": "confidentwrong-free-energy-alternator.webm",
+   "run": 0,
+   "ms": 2224,
+   "dur": 64.96,
+   "bytes": 257984
+  },
+  {
+   "f": "confidentwrong-free-energy-alternator.webm",
+   "run": 1,
+   "ms": 2041,
+   "dur": 64.96,
+   "bytes": 257984
+  }
+ ]
+}
