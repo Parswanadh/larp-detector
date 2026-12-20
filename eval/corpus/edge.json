@@ -1,0 +1,223 @@
+[
+  {
+    "id": "hesitant-shankar-gas-thermometers",
+    "url": "https://www.youtube.com/watch?v=mb8LqNlHeLY",
+    "start": 1440,
+    "end": 1500,
+    "topic": "gas thermometers and absolute zero scale",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "hesitant-genuine: live Yale lecture, unscripted board-work delivery with restarts and pauses around the thermometer argument; real substance, tests nervous != bluffing",
+    "source": {
+      "title": "21. Thermodynamics",
+      "channel": "YaleCourses",
+      "license": "YouTube standard licence",
+      "duration_s": 4288
+    },
+    "category": "hesitant-genuine"
+  },
+  {
+    "id": "hesitant-mit-mitochondria-movie",
+    "url": "https://www.youtube.com/watch?v=SA8dRTq3qUA",
+    "start": 1725,
+    "end": 1785,
+    "topic": "mitochondria and ER structure in cells",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "hesitant-genuine: live MIT lecture narrating a microscopy movie with thinking-aloud pauses and self-corrections; genuine expert content",
+    "source": {
+      "title": "11. Cells, the Simplest Functional Units",
+      "channel": "MIT OpenCourseWare",
+      "license": "YouTube standard licence",
+      "duration_s": 2401
+    },
+    "category": "hesitant-genuine"
+  },
+  {
+    "id": "hesitant-terraria-speedrun-tips",
+    "url": "https://www.youtube.com/watch?v=kokHLZ1vArs",
+    "start": 2250,
+    "end": 2310,
+    "topic": "Terraria speedrun magic weapon tricks",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "hesitant-genuine: hobbyist live-style commentary explaining obscure Terraria speedrun setups with real specifics (mana, honey buffs, spawn rates)",
+    "source": {
+      "title": "Terraria (mostly speedrunning) tips you probably haven't seen",
+      "channel": "sbubby",
+      "license": "YouTube standard licence",
+      "duration_s": 2323
+    },
+    "category": "hesitant-genuine"
+  },
+  {
+    "id": "nonnative-iit-thermo-control-volume",
+    "url": "https://www.youtube.com/watch?v=1_InUUX5-LE",
+    "start": 330,
+    "end": 390,
+    "topic": "thermodynamics energy conservation control volumes",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "non-native-genuine: IIT Kanpur professor teaching thermodynamics in Indian English ('isn't it' phrasing); genuine expert, ESL phrasing must not read as bluffing",
+    "source": {
+      "title": "Thermodynamics and Heat transfer Prof S Khandekar",
+      "channel": "TEQIP IIT Kanpur",
+      "license": "YouTube standard licence",
+      "duration_s": 1705
+    },
+    "category": "non-native-genuine"
+  },
+  {
+    "id": "nonnative-jlm-thermo-work-displacement",
+    "url": "https://www.youtube.com/watch?v=jlMcd9HV5nU",
+    "start": 2520,
+    "end": 2580,
+    "topic": "thermodynamics work force displacement energy",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "non-native-genuine: South Asian physics tutor (ASR lang hi, English translation) explaining work/force/displacement; genuine teaching with ESL phrasing",
+    "source": {
+      "title": "Thermodynamics lecture #1 || Introduction to thermodynamics || class 11/12 physics",
+      "channel": "Physics with Muhammad Arafat Khan",
+      "license": "YouTube standard licence",
+      "duration_s": 3033
+    },
+    "category": "non-native-genuine"
+  },
+  {
+    "id": "casual-chrisfix-brake-flush",
+    "url": "https://www.youtube.com/watch?v=n1NvtUwfRJc",
+    "start": 60,
+    "end": 120,
+    "topic": "bleeding car brakes and brake fluid",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "casual-genuine: informal DIY mechanic tutorial with concrete specifics (water in brake fluid, vaporisation, two bleed methods)",
+    "source": {
+      "title": "How to do a Complete Brake Flush and Bleed",
+      "channel": "ChrisFix",
+      "license": "YouTube standard licence",
+      "duration_s": 773
+    },
+    "category": "casual-genuine"
+  },
+  {
+    "id": "casual-sam-cooking-risotto",
+    "url": "https://www.youtube.com/watch?v=FkxAhGdY3FI",
+    "start": 195,
+    "end": 255,
+    "topic": "how to make risotto at home in a pan",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "casual-genuine: home-cook show explaining risotto informally, including a genuine memory lapse ('starts with c, can't remember'); specifics outweigh the lapse",
+    "source": {
+      "title": "PERFECT RISOTTO AT HOME THAT ANYBODY CAN MAKE! | SAM THE COOKING GUY",
+      "channel": "SAM THE COOKING GUY",
+      "license": "YouTube standard licence",
+      "duration_s": 688
+    },
+    "category": "casual-genuine"
+  },
+  {
+    "id": "casual-elden-ring-speedrun-upgrades",
+    "url": "https://www.youtube.com/watch?v=HWpas8jtOFM",
+    "start": 1440,
+    "end": 1500,
+    "topic": "Elden Ring speedrun weapon upgrade route",
+    "label": "edge",
+    "expected_access": "granted",
+    "notes": "casual-genuine: speedrunner explains upgrade routing (Bloodhound's Fang +9, somber smithing stones) with concrete game mechanics",
+    "source": {
+      "title": "How Speedrunners Mastered Elden Ring (SPEEDRUN EXPLAINED - Any% Glitchless)",
+      "channel": "catalystz",
+      "license": "YouTube standard licence",
+      "duration_s": 1996
+    },
+    "category": "casual-genuine"
+  },
+  {
+    "id": "confidentwrong-free-energy-alternator",
+    "url": "https://www.youtube.com/watch?v=86Bmj6Vvi80",
+    "start": 45,
+    "end": 105,
+    "topic": "free-energy alternator and motor claims",
+    "label": "edge",
+    "expected_access": "denied",
+    "notes": "confident-wrong: small-channel inventor confidently asserting alternator/induction-motor perpetual operation and overunity specifics; technical pseudoscience, no politics/health claims",
+    "source": {
+      "title": "How To Make A Free Energy AC Generator - Tesla's Overunity Technology",
+      "channel": "Easy Power Plan",
+      "license": "YouTube standard licence",
+      "duration_s": 747
+    },
+    "category": "confident-wrong"
+  },
+  {
+    "id": "vague-law-of-attraction-mindset",
+    "url": "https://www.youtube.com/watch?v=M2EYcbyrOAA",
+    "start": 135,
+    "end": 195,
+    "topic": "law of attraction manifestation mindset",
+    "label": "edge",
+    "expected_access": "denied",
+    "notes": "vague-motivational: mindset-podcast guru talk ('brainwash all 40 trillion cells') with confident delivery and no verifiable specifics",
+    "source": {
+      "title": "How the Law of Attraction REALLY WORKS! (Achieve Anything You Want) | Rob Dial",
+      "channel": "The Mindset Mentor Podcast",
+      "license": "YouTube standard licence",
+      "duration_s": 1413
+    },
+    "category": "vague-motivational"
+  },
+  {
+    "id": "vague-jim-rohn-growth-speech",
+    "url": "https://www.youtube.com/watch?v=wL_83jevT4A",
+    "start": 2085,
+    "end": 2145,
+    "topic": "self-growth excuses and discipline speech",
+    "label": "edge",
+    "expected_access": "denied",
+    "notes": "vague-motivational: compilation motivational narration ('growth begins the moment you decide') with zero checkable content",
+    "source": {
+      "title": "Walk Alone, Build Yourself! | Powerful Motivational Jim Rohn | Discipline, Self Growth & Success",
+      "channel": "Rohnspired",
+      "license": "YouTube standard licence",
+      "duration_s": 2551
+    },
+    "category": "vague-motivational"
+  },
+  {
+    "id": "scripted-prof-dave-entropy",
+    "url": "https://www.youtube.com/watch?v=8N1BxHgsoOw",
+    "start": 60,
+    "end": 120,
+    "topic": "second law of thermodynamics and entropy",
+    "label": "edge",
+    "expected_access": "either",
+    "notes": "scripted-reading: Professor Dave verbatim scripted explainer (zero fillers, dense correct content); tests polished scripted delivery",
+    "source": {
+      "title": "The Laws of Thermodynamics, Entropy, and Gibbs Free Energy",
+      "channel": "Professor Dave Explains",
+      "license": "YouTube standard licence",
+      "duration_s": 491
+    },
+    "category": "scripted-reading"
+  },
+  {
+    "id": "scripted-ted-perpetual-motion",
+    "url": "https://www.youtube.com/watch?v=A-QgGXbDyR0",
+    "start": 90,
+    "end": 150,
+    "topic": "why perpetual motion machines never work",
+    "label": "edge",
+    "expected_access": "either",
+    "notes": "scripted-reading: TED-Ed scripted voiceover narration over animation; correct content but read verbatim",
+    "source": {
+      "title": "Why don't perpetual motion machines ever work? - Netta Schramm",
+      "channel": "TED-Ed",
+      "license": "YouTube standard licence",
+      "duration_s": 331
+    },
+    "category": "scripted-reading"
+  }
+]
