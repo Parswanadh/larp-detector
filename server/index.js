@@ -32,7 +32,11 @@ export async function createServer(opts = {}) {
     stepTimeoutMs: opts.stepTimeoutMs, jobTimeoutMs: opts.jobTimeoutMs,
     jobQueueMax: opts.jobQueueMax, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
     reportRetentionDays: opts.reportRetentionDays, models: opts.models,
-    tts: opts.tts, ttsSynthesize: opts.ttsSynthesize, ttsApiKey: opts.ttsApiKey, warmIntervalMs: opts.warmIntervalMs });
+    tts: opts.tts, ttsSynthesize: opts.ttsSynthesize, ttsApiKey: opts.ttsApiKey, warmIntervalMs: opts.warmIntervalMs,
+    greetingPool: opts.greetingPool, greetingPoolSize: opts.greetingPoolSize,
+    greetingPoolConcurrency: opts.greetingPoolConcurrency, greetingPoolTimeoutMs: opts.greetingPoolTimeoutMs,
+    greetingPoolBackoffBaseMs: opts.greetingPoolBackoffBaseMs, greetingPoolBackoffMaxMs: opts.greetingPoolBackoffMaxMs,
+    greetingPromptVersion: opts.greetingPromptVersion });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -70,7 +74,7 @@ export async function createServer(opts = {}) {
   const actualPort = server.address().port;
   let closed=false;
   return {
-    server, db, port: actualPort, url: `http://${HOST}:${actualPort}`, game,
+    server, db, port: actualPort, url: `http://${HOST}:${actualPort}`, game, greetingPool: game.greetingPool,
     sweepNow: () => game.sweepNow(),
     close: async () => {
       if (closed) return; closed=true;
