@@ -12,7 +12,7 @@ Implement `server/scoring/{rules,aggregate,injection,decide,judge}.js` per `cont
 - Tests (offline fakes only): `aggregate.test.js`, `decide.test.js`, `injection.test.js`, `judge.test.js`, `rules.test.js` — hand-computed aggregation, band edges (14.9/15/threshold/75), insufficient_data, injection true/false positives incl. all sneaky phrases from the brief, decide determinism + hostile-topic sanitisation, scoreRules validation (unknown ids, substring quotes, clamping, audio cap, retry, degrade), judge end-to-end incl. the "100% accuracy" factual-errors case (bluff 62.0, denied) and the injection-denied path, plus a concurrency proof (claims resolves only after scoring starts).
 
 ## In progress
-Nothing. PR opened against `main` from `feat/scoring` (link in final report).
+Nothing. PR opened against `main` from `feat/scoring`: https://github.com/Parswanadh/larp-detector/pull/7
 
 ## Decisions (and why)
 - **Confidence denominator = weight of evaluated rules only** (per the brief's "over evaluated rules"): a rule excluded for low confidence/video does not dilute confidence; `insufficient_data` still triggers via wordCount or genuinely uncertain evaluated rules.
