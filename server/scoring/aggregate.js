@@ -21,6 +21,16 @@
  * above the 0.3 gate, so no cap-adjusted denominator is needed.
  * Everything else (video/disabled rules, unknown rule ids, low-confidence
  * or missing scores) is excluded and listed in `not_evaluated`.
+ * CR-17a: the FIRST score seen for a rule wins even when that first score is
+ * itself excluded (low confidence / video / disabled) — `seen` is marked on
+ * first sight, so a later duplicate never resurrects the rule. `evaluated`
+ * (which drives `not_evaluated`) is set only for scores that actually count.
+ * CR-17b: the no-verifiable-claims factual sentinel (score 0, confidence
+ * exactly 0.2, emitted by server/claims/score.js for zero claims and for
+ * all-unverifiable claims) is NOT evaluated: unverifiable never counts
+ * (contracts/internal.md), so it must not pull bluff toward 0 or add
+ * confidence. ClaimResult.factual still reports 0.2 per contract; only the
+ * aggregate treatment changes. See docs/SCORING-EDGE.md for the replay.
  * Verdict bands: <25 credible, <50 mixed, <75 suspicious, else
  * likely_larping; `insufficient_data` if wordCount < 25 or confidence < 0.3.
  */
@@ -58,6 +68,7 @@ export function aggregate({ rule_scores = [], rubricRules = [], wordCount = 0 } 
   let weightedScore = 0; // Σ w·c·s
   let weightedConf = 0; // Σ w·c
   const evaluated = new Set();
+  const seen = new Set(); // CR-17a: first score per rule wins, even if excluded
   const unknown = [];
 
   for (const entry of scores) {
@@ -67,12 +78,15 @@ export function aggregate({ rule_scores = [], rubricRules = [], wordCount = 0 } 
       if (!unknown.includes(entry.rule_id)) unknown.push(entry.rule_id);
       continue;
     }
-    if (evaluated.has(rule.id)) continue; // first score wins
+    if (seen.has(rule.id)) continue; // first score wins (CR-17a: even if excluded below)
+    seen.add(rule.id);
     if (rule.signal === 'video') continue;
     if (rule.enabled === false || rule.enabled === 0) continue;
     const confidence = clamp01(finiteOr(entry.confidence, 0));
     if (confidence < 0.2) continue;
     const score = clamp01(finiteOr(entry.score, 0));
+    // CR-17b: zero-claim / all-unverifiable factual sentinel never counts.
+    if (rule.id === 'factual-errors' && score === 0 && confidence === 0.2) continue;
     const weight = Math.max(0, finiteOr(rule.weight, 0));
     weightedScore += weight * confidence * score;
     weightedConf += weight * confidence;

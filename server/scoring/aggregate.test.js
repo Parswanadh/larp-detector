@@ -191,6 +191,38 @@ test('aggregate: nothing evaluated -> 0 / insufficient_data', () => {
   assert.deepEqual(out.not_evaluated, ['vid']);
 });
 
+test('aggregate CR-17a: low-confidence FIRST duplicate blocks later valid score', () => {
+  const out = aggregate({
+    rubricRules: [rule('a', 10)],
+    rule_scores: [score('a', 0, 0.1), score('a', 1, 1)],
+    wordCount: 100,
+  });
+  assert.equal(out.bluff_score, 0);
+  assert.equal(out.confidence, 0);
+  assert.deepEqual(out.not_evaluated, ['a']);
+});
+
+test('aggregate CR-17b: zero-claim factual sentinel (s0 c0.2) does not count as evaluated', () => {
+  const out = aggregate({
+    rubricRules: [rule('a', 10), rule('factual-errors', 20)],
+    rule_scores: [score('a', 1, 1), score('factual-errors', 0, 0.2)],
+    wordCount: 100,
+  });
+  // sentinel excluded: only a counts (bluff 100, conf 10/30)
+  assert.equal(out.bluff_score, 100);
+  assert.equal(out.confidence, 0.333);
+  assert.deepEqual(out.not_evaluated, ['factual-errors']);
+  // a factual score with score > 0 at confidence 0.2 is not the sentinel and counts
+  const counted = aggregate({
+    rubricRules: [rule('a', 10), rule('factual-errors', 20)],
+    rule_scores: [score('a', 1, 1), score('factual-errors', 0.5, 0.2)],
+    wordCount: 100,
+  });
+  assert.equal(counted.bluff_score, 85.7);
+  assert.equal(counted.confidence, 0.467);
+  assert.deepEqual(counted.not_evaluated, []);
+});
+
 test('aggregate: duplicate scores keep the first, values clamped', () => {
   const out = aggregate({
     rubricRules: [rule('a', 10)],

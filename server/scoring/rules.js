@@ -68,14 +68,32 @@ function notScored(ruleId) {
 }
 
 /**
+ * The exact transcript copy sent to the model: marker look-alikes removed
+ * (<<<...>>> blocks, </transcript> tags, <|im_start|> role markers, [INST],
+ * <<SYS>>) and truncated to 50000 chars. Evidence quotes must be validated
+ * against THIS text, never the original (CR-18). Idempotent.
+ */
+export function safeTranscriptForModel(text) {
+  const t = typeof text === 'string' ? text : '';
+  return t
+    .replace(/<<<[^>]*>>>/g, '')
+    .replace(/<\/?\s*transcript\s*>/gi, '')
+    .replace(/<\|[^>]*\|>/g, '')
+    .replace(/\[\s*inst\s*\]/gi, '')
+    .replace(/<<\s*sys\s*>>/gi, '')
+    .slice(0, 50000);
+}
+
+/**
  * Validate a parsed model output against the expected (scorable) rules.
  * Unknown rule ids are dropped, missing/malformed rules are filled with
  * score 0 / confidence 0, values are clamped to 0..1, audio-signal rules
  * have confidence capped at 0.5, and evidence quotes survive only if they
- * are verbatim substrings of the transcript.
+ * are verbatim substrings of the transcript the model actually saw
+ * (marker-stripped, 50000-char-truncated copy — CR-18), not the original.
  */
 export function validateRuleScores({ json, transcript = '', rules = [] } = {}) {
-  const text = typeof transcript === 'string' ? transcript : '';
+  const text = safeTranscriptForModel(transcript);
   const entries = Array.isArray(json?.rule_scores) ? json.rule_scores : [];
   const byId = new Map();
   for (const entry of entries) {
@@ -188,15 +206,9 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
   }
 
   const text = typeof transcript === 'string' ? transcript : '';
-  // Remove marker look-alikes so transcript content cannot break out of the block:
-  // <<<...>>> blocks, </transcript> tags, <|im_start|> role markers, [INST], <<SYS>>.
-  const safeTranscript = text
-    .replace(/<<<[^>]*>>>/g, '')
-    .replace(/<\/?\s*transcript\s*>/gi, '')
-    .replace(/<\|[^>]*\|>/g, '')
-    .replace(/\[\s*inst\s*\]/gi, '')
-    .replace(/<<\s*sys\s*>>/gi, '')
-    .slice(0, 50000);
+  // Remove marker look-alikes so transcript content cannot break out of the block
+  // (see safeTranscriptForModel; CR-18: evidence is validated against this copy).
+  const safeTranscript = safeTranscriptForModel(text);
   // The topic line sits OUTSIDE the transcript delimiters, so neutralise it the
   // same way: a spoken topic must never inject instructions or breakouts here.
   const safeTopic = (typeof topic === 'string' ? topic : '')
@@ -270,7 +282,7 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
           continue;
         }
         return {
-          rule_scores: validateRuleScores({ json, transcript: text, rules: shardRules }),
+          rule_scores: validateRuleScores({ json, transcript: safeTranscript, rules: shardRules }),
           summary:
             typeof json.summary === 'string' && json.summary.trim()
               ? json.summary.trim()
