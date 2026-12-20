@@ -3,6 +3,10 @@
 // Exit code is non-zero when any check FAILs. WARNs do not fail.
 // Secrets are never printed: the OpenAI key is reported only as
 // "present/absent, N chars, starts-with-sk-: yes/no".
+// Pid files (written by ops/start.sh, removed by ops/stop.sh):
+// data/logs/larp.pid = bash supervisor pid; data/logs/node.pid = current
+// node server child pid (rewritten on every restart). Absent before first
+// start is normal, hence that check below only WARNs.
 import { spawnSync } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { accessSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -189,6 +193,13 @@ export async function runChecks({ env = {}, deps = realDeps(), allowMissingOpenA
       ? pass(`writable:${dir}`, `${dir} is writable`)
       : fail(`writable:${dir}`, `${dir} is not writable — fix permissions or DB_PATH`));
   }
+
+  // Pid files: larp.pid = supervisor (bash), node.pid = node child.
+  const hasSupPid = d.fileExists('data/logs/larp.pid');
+  const hasNodePid = d.fileExists('data/logs/node.pid');
+  checks.push(hasSupPid && hasNodePid
+    ? pass('pid-files', 'data/logs/larp.pid (supervisor pid) and data/logs/node.pid (node child pid) present')
+    : warn('pid-files', `pid files: larp.pid(supervisor)=${hasSupPid ? 'present' : 'absent'}, node.pid(node child)=${hasNodePid ? 'present' : 'absent'} — absent before ops/start.sh is normal; monitoring should use node.pid for the server process`));
 
   // Port free (only when valid)
   if (portValid) {

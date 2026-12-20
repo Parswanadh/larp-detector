@@ -197,6 +197,76 @@ test('transcribe: multipart form (model/prompt/keywords/languages/file) parsed r
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+const hungBodyRes = () => ({
+  ok: true, status: 200, headers: new Headers(),
+  text: () => new Promise(() => {}), // never settles, ignores abort signal
+});
+const okRes = () => jsonRes({ model: 'm', output_text: 'ok', usage: {}, text: 'ok', languages: [] });
+
+test('CR-08 respond: hung response BODY (never resolves) times out instead of hanging forever', async () => {
+  const t0 = Date.now();
+  await assert.rejects(
+    fast({ fetchImpl: async () => hungBodyRes(), timeoutMs: 30, retries: 0, totalTimeoutMs: 2000 })
+      .respond({ model: 'm', instructions: '', input: 'q' }),
+    (e) => e instanceof AiError && e.code === 'timeout' && e.retryable === true,
+  );
+  assert.ok(Date.now() - t0 < 1500, 'hung body must be bounded by per-attempt timeout');
+});
+
+test('CR-08 respond: hung body retried within total budget, then succeeds', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; return calls === 1 ? hungBodyRes() : okRes(); };
+  const r = await fast({ fetchImpl, timeoutMs: 30, retries: 1, totalTimeoutMs: 5000 })
+    .respond({ model: 'm', instructions: '', input: 'q' });
+  assert.equal(r.text, 'ok'); assert.equal(calls, 2);
+});
+
+test('CR-08 respond: per-call timeoutMs override bounds a hung body', async () => {
+  await assert.rejects(
+    fast({ fetchImpl: async () => hungBodyRes(), timeoutMs: 5000, retries: 0 })
+      .respond({ model: 'm', instructions: '', input: 'q', timeoutMs: 30, totalTimeoutMs: 2000 }),
+    (e) => e.code === 'timeout' && e.retryable === true,
+  );
+});
+
+test('total deadline: Retry-After beyond remaining budget is not slept through (no retry past deadline)', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; return jsonRes({ error: { message: 'slow' } }, { status: 429, headers: { 'Retry-After': '5' } }); };
+  const t0 = Date.now();
+  await assert.rejects(
+    fast({ fetchImpl, retries: 5, timeoutMs: 1000, totalTimeoutMs: 120 }).respond({ model: 'm', instructions: '', input: 'q' }),
+    (e) => e.status === 429,
+  );
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(calls, 1);
+});
+
+test('caller signal abort during hung body -> aborted, non-retryable, no retry', async () => {
+  let calls = 0;
+  const c = new AbortController();
+  setTimeout(() => c.abort(), 20);
+  await assert.rejects(
+    fast({ fetchImpl: async () => { calls++; return hungBodyRes(); }, timeoutMs: 5000, retries: 2, totalTimeoutMs: 5000 })
+      .respond({ model: 'm', instructions: '', input: 'q', signal: c.signal }),
+    (e) => e.code === 'aborted' && e.retryable === false,
+  );
+  assert.equal(calls, 1);
+});
+
+test('CR-08 transcribe: hung body times out (timeoutMs bounds body read)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ai-test-'));
+  try {
+    const filePath = join(dir, 'a.wav');
+    await writeFile(filePath, 'x');
+    const t0 = Date.now();
+    await assert.rejects(
+      fast({ fetchImpl: async () => hungBodyRes(), timeoutMs: 30, retries: 0, totalTimeoutMs: 2000 }).transcribe({ filePath }),
+      (e) => e.code === 'timeout' && e.retryable === true,
+    );
+    assert.ok(Date.now() - t0 < 1500);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('transcribe: 503 retried then success; missing file -> file_read_error', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ai-test-'));
   try {

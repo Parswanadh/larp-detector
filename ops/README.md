@@ -18,7 +18,7 @@ printf '%s' "$OPENAI_API_KEY" > secrets/openai_api_key && chmod 600 secrets/open
 node ops/check-env.mjs        # add --allow-missing-openai for mock-only runs; --json for machines
 
 # 2. Start the real server (foreground supervisor, auto-restart with backoff)
-ops/start.sh                  # logs -> data/logs/server.log, pid -> data/logs/larp.pid
+ops/start.sh                  # logs -> data/logs/server.log, supervisor pid -> data/logs/larp.pid, node pid -> data/logs/node.pid
 #    stop later with: ops/stop.sh
 
 # 3a. No tunnel: play locally at http://127.0.0.1:8787
@@ -39,8 +39,8 @@ node ops/loadtest.mjs --sessions 20 --concurrency 5
 |---|---|
 | `check-env.mjs` | Preflight checklist (see header comment). Exit ≠ 0 if any ✗. Never prints secret values — the OpenAI key is reported only as present/absent, length, and `starts-with-sk-: yes/no`. `--mock`/`--allow-missing-openai` downgrades a missing key to a warning. |
 | `check-env.test.mjs` | Offline unit tests with injected env/fs/command fakes. |
-| `start.sh` | Loads `.env`, runs check-env (skip with `SKIP_CHECK=1`), then supervises `node --env-file-if-exists=.env server/index.js` in a restart loop with capped backoff (1s→30s, reset after 60s uptime). Appends server output to `data/logs/server.log`; writes supervisor pid to `data/logs/larp.pid`. |
-| `stop.sh` | SIGTERMs the supervisor from the pid file (10s grace, then SIGKILL); the supervisor in turn stops the server. |
+| `start.sh` | Loads `.env`, runs check-env (skip with `SKIP_CHECK=1`), then supervises `node --env-file-if-exists=.env server/index.js` in a restart loop with capped backoff (1s→30s, reset after 60s uptime). Appends server output to `data/logs/server.log`; writes supervisor pid to `data/logs/larp.pid` and the current node child pid to `data/logs/node.pid` (rewritten on every restart — use `node.pid` for server-process monitoring). |
+| `stop.sh` | SIGTERMs only the pids recorded in `larp.pid`/`node.pid` (10s grace, then SIGKILL; never `pkill -f`); the supervisor in turn stops the server. |
 | `tunnel-quick.sh` | `cloudflared tunnel --url http://127.0.0.1:$PORT` (trycloudflare). Polls cloudflared's log, prints the discovered public URL + sharing reminders. |
 | `tunnel-named.md` | Step-by-step **named** tunnel on your own domain, incl. what Wrangler can/cannot do, the 100 MB (Free/Pro) proxied-body limit vs our 25 MiB clip cap, and security notes. |
 | `cloudflared/config.example.yml` | Named-tunnel ingress config template (`api.<domain>` → `127.0.0.1:8787`, 404 fallback). |

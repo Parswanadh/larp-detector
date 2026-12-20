@@ -27,3 +27,31 @@ export function loadApiKey({ env = process.env, cwd = process.cwd() } = {}) {
     return null;
   }
 }
+
+export const DEFAULT_TIMEOUT_MS = 60_000;
+export const DEFAULT_TOTAL_TIMEOUT_MS = 90_000;
+
+function parseTimeoutMs(value, fallback) {
+  if (value === Infinity) return Infinity;
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/**
+ * Resolve AI timeouts. Explicit options win; otherwise env overrides are read
+ * here (config only — ai.js/tests do not read process.env directly):
+ * AI_TIMEOUT_MS (per attempt, default 60s), AI_TOTAL_TIMEOUT_MS (all retries,
+ * default 90s). Invalid/non-positive values fall back to the defaults.
+ * @param {{env?:Record<string,string|undefined>, timeoutMs?:number, totalTimeoutMs?:number}} [opts]
+ * @returns {{timeoutMs:number, totalTimeoutMs:number}}
+ */
+export function resolveAiTimeouts({ env = process.env, timeoutMs, totalTimeoutMs } = {}) {
+  return {
+    timeoutMs: timeoutMs !== undefined
+      ? parseTimeoutMs(timeoutMs, DEFAULT_TIMEOUT_MS)
+      : parseTimeoutMs(env?.AI_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
+    totalTimeoutMs: totalTimeoutMs !== undefined
+      ? parseTimeoutMs(totalTimeoutMs, DEFAULT_TOTAL_TIMEOUT_MS)
+      : parseTimeoutMs(env?.AI_TOTAL_TIMEOUT_MS, DEFAULT_TOTAL_TIMEOUT_MS),
+  };
+}

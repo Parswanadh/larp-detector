@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { MODELS } from './models.js';
+import { resolveAiTimeouts } from './config.js';
 
 /**
  * @typedef {{ input_tokens:number, output_tokens:number }} Usage
  * @typedef {Object} Ai
- *  @property {(o:{filePath:string, prompt?:string, keywords?:string[], languages?:string[]}) => Promise<{text:string, languages:{code:string}[], latency_ms:number, model:string}>} transcribe
- *  @property {(o:{model:string, instructions:string, input:string, schema?:{name:string, schema:object}, reasoning_effort?:string, max_output_tokens?:number, service_tier?:string, signal?:AbortSignal}) => Promise<{text:string, json:object|null, usage:Usage, latency_ms:number, model:string}>} respond
+ *  @property {(o:{filePath:string, prompt?:string, keywords?:string[], languages?:string[], signal?:AbortSignal, timeoutMs?:number, totalTimeoutMs?:number}) => Promise<{text:string, languages:{code:string}[], latency_ms:number, model:string}>} transcribe
+ *  @property {(o:{model:string, instructions:string, input:string, schema?:{name:string, schema:object}, reasoning_effort?:string, max_output_tokens?:number, service_tier?:string, signal?:AbortSignal, timeoutMs?:number, totalTimeoutMs?:number}) => Promise<{text:string, json:object|null, usage:Usage, latency_ms:number, model:string}>} respond
  */
 
 export class AiError extends Error {
@@ -61,19 +62,22 @@ function parseRetryAfterMs(headers) {
  * Real OpenAI client (Responses API + audio transcriptions). Never logs keys/bodies.
  * Extra injectable options (`sleepImpl`, `randomImpl`, `backoffMs`) exist for tests;
  * callers using only the contract signature are unaffected.
- * @param {{apiKey:string, baseUrl?:string, fetchImpl?:typeof fetch, timeoutMs?:number, retries?:number, backoffMs?:number, sleepImpl?:(ms:number,signal?:AbortSignal)=>Promise<void>, randomImpl?:()=>number}} opts
+ * @param {{apiKey:string, baseUrl?:string, fetchImpl?:typeof fetch, timeoutMs?:number, totalTimeoutMs?:number, retries?:number, backoffMs?:number, sleepImpl?:(ms:number,signal?:AbortSignal)=>Promise<void>, randomImpl?:()=>number}} opts
  * @returns {Ai}
  */
 export function createAi({
   apiKey,
   baseUrl = 'https://api.openai.com/v1',
   fetchImpl = fetch,
-  timeoutMs = 60000,
+  timeoutMs,
+  totalTimeoutMs,
   retries = 2,
   backoffMs = 250,
   sleepImpl,
   randomImpl = Math.random,
 } = {}) {
+  // Env overrides (AI_TIMEOUT_MS / AI_TOTAL_TIMEOUT_MS) are read in config.js.
+  const defaults = resolveAiTimeouts({ timeoutMs, totalTimeoutMs });
   const base = String(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   // Never surface the key (or key-shaped strings the API may echo) in errors.
   const redact = (s) => {
@@ -103,42 +107,79 @@ export function createAi({
     }
   }
 
-  async function readBodyText(res) {
+  const isAbortErr = (e) => e?.name === 'AbortError' || e?.code === 'aborted';
+  async function readBodyText(res, shouldRethrow) {
     try {
       if (typeof res?.text === 'function') return await res.text();
-    } catch { /* fall through */ }
+    } catch (e) { if (shouldRethrow?.(e)) throw e; /* fall through */ }
     try {
       if (typeof res?.json === 'function') {
         const j = await res.json();
         return typeof j === 'string' ? j : JSON.stringify(j);
       }
-    } catch { /* ignore */ }
+    } catch (e) { if (shouldRethrow?.(e)) throw e; /* ignore */ }
     return '';
   }
 
+  // Race a promise against an AbortSignal so even a fetch/body that ignores
+  // the signal (never settles) cannot hang the caller past the timeout.
+  function raceAbort(promise, signal) {
+    if (!signal) return promise;
+    let onAbort;
+    const abortPromise = new Promise((_resolve, reject) => {
+      if (signal.aborted) { reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); return; }
+      onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    });
+    abortPromise.catch(() => {}); // race subscribes too; avoid stray unhandled rejection
+    return Promise.race([promise, abortPromise]).finally(() => {
+      if (onAbort) signal.removeEventListener?.('abort', onAbort);
+    });
+  }
+
   /**
-   * One logical request with retries. `makeRequest(signal)` must return a
-   * fetch promise; `parseOk(data, rawText)` returns the final value and may
-   * throw AiError (non-retryable for parse/refusal errors).
+   * One logical request with retries, bounded by a per-attempt timeout
+   * (covering headers AND body read) and a total deadline across retries.
+   * `makeRequest(signal)` must return a fetch promise.
    */
-  async function requestWithRetry({ makeRequest, externalSignal }) {
+  async function requestWithRetry({ makeRequest, externalSignal, timeoutMs: callTimeoutMs, totalTimeoutMs: callTotalMs }) {
+    const resolved = resolveAiTimeouts({
+      timeoutMs: callTimeoutMs !== undefined ? callTimeoutMs : defaults.timeoutMs,
+      totalTimeoutMs: callTotalMs !== undefined ? callTotalMs : defaults.totalTimeoutMs,
+    });
+    const deadline = resolved.totalTimeoutMs === Infinity ? Infinity : Date.now() + resolved.totalTimeoutMs;
     let lastErr;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (externalSignal?.aborted) {
         throw new AiError('aborted', { code: 'aborted', retryable: false });
       }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new AiError('request timed out', { code: 'timeout', retryable: true, cause: lastErr });
+      }
+      const attemptMs = Math.min(resolved.timeoutMs, remainingMs);
       const controller = new AbortController();
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, attemptMs);
       const onExternalAbort = () => controller.abort();
       externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
-      try {
-        const res = await makeRequest(controller.signal);
-        const status = res?.status ?? (res?.ok ? 200 : 0);
-        const ok = typeof res?.ok === 'boolean' ? res.ok : (status >= 200 && status < 300);
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return; cleaned = true;
         clearTimeout(timer);
         externalSignal?.removeEventListener?.('abort', onExternalAbort);
-        const raw = await readBodyText(res);
+      };
+      const shouldRethrow = (e) => timedOut || externalSignal?.aborted || isAbortErr(e);
+      try {
+        const res = await raceAbort(Promise.resolve().then(() => makeRequest(controller.signal)), controller.signal);
+        if (timedOut) throw Object.assign(new Error('timed out'), { name: 'AbortError' });
+        if (externalSignal?.aborted) throw new AiError('aborted', { code: 'aborted', retryable: false });
+        const status = res?.status ?? (res?.ok ? 200 : 0);
+        const ok = typeof res?.ok === 'boolean' ? res.ok : (status >= 200 && status < 300);
+        // CR-08: timer stays alive until the body is FULLY read, not just headers.
+        const raw = await raceAbort(readBodyText(res, shouldRethrow), controller.signal);
+        if (timedOut) throw Object.assign(new Error('timed out'), { name: 'AbortError' });
+        if (externalSignal?.aborted) throw new AiError('aborted', { code: 'aborted', retryable: false });
         let data = null;
         if (raw) { try { data = JSON.parse(raw); } catch { data = null; } }
         if (!ok) {
@@ -153,29 +194,36 @@ export function createAi({
           throw err;
         }
         if (data === null && raw && raw.trim() !== '') {
-          // Non-JSON success body: hand raw text to parser via sentinel.
           return { data: null, raw };
         }
+        cleanup();
         return { data, raw };
       } catch (err) {
-        clearTimeout(timer);
-        externalSignal?.removeEventListener?.('abort', onExternalAbort);
+        cleanup(); // cleared before any backoff sleep — no leaked timers
         let aiErr;
-        if (err instanceof AiError) {
+        if (err instanceof AiError && err.code === 'aborted' && !externalSignal?.aborted && timedOut) {
+          aiErr = new AiError('request timed out', { code: 'timeout', retryable: true, cause: err });
+        } else if (err instanceof AiError) {
           aiErr = err;
         } else if (externalSignal?.aborted) {
           aiErr = new AiError('aborted', { code: 'aborted', retryable: false, cause: err });
-        } else if (timedOut || err?.name === 'AbortError') {
+        } else if (timedOut || isAbortErr(err)) {
           aiErr = new AiError('request timed out', { code: 'timeout', retryable: true, cause: err });
         } else {
           aiErr = new AiError(safeMsg(err?.message || 'network error'), { code: 'network_error', retryable: true, cause: err });
         }
         lastErr = aiErr;
-        const retryable = aiErr.retryable && attempt < maxRetries;
-        if (!retryable) throw aiErr;
-        const delay = backoffDelay(attempt, aiErr.retryAfterMs ?? null);
-        if (delay > 0) await sleep(delay, externalSignal);
+        if (!aiErr.retryable || attempt >= maxRetries) throw aiErr;
+        if (externalSignal?.aborted) throw new AiError('aborted', { code: 'aborted', retryable: false });
+        const remainingAfter = deadline - Date.now();
+        if (remainingAfter <= 0) throw aiErr.code === 'timeout' ? aiErr : new AiError('request timed out', { code: 'timeout', retryable: true, cause: aiErr });
+        // Retry-After / backoff capped at remaining budget; never sleep past deadline.
+        const delay = Math.min(backoffDelay(attempt, aiErr.retryAfterMs ?? null), remainingAfter);
+        if (delay >= remainingAfter) throw aiErr;
+        if (delay > 0) await sleep(delay, externalSignal); // throws 'aborted' if caller aborts
         else if (externalSignal?.aborted) throw new AiError('aborted', { code: 'aborted', retryable: false });
+      } finally {
+        cleanup();
       }
     }
     throw lastErr || new AiError('request failed', { code: 'ai_error', retryable: true });
@@ -205,7 +253,7 @@ export function createAi({
     assertKey();
     const {
       model, instructions, input, schema,
-      reasoning_effort, max_output_tokens, service_tier, signal,
+      reasoning_effort, max_output_tokens, service_tier, signal, timeoutMs, totalTimeoutMs,
     } = args || {};
     if (!model || typeof model !== 'string') {
       throw new AiError('respond requires a model', { code: 'invalid_argument', retryable: false });
@@ -227,7 +275,7 @@ export function createAi({
     if (service_tier !== undefined && service_tier !== null) body.service_tier = service_tier;
 
     const { data } = await requestWithRetry({
-      externalSignal: signal,
+      externalSignal: signal, timeoutMs, totalTimeoutMs,
       makeRequest: (sig) => fetchImpl(`${base}/responses`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -266,7 +314,7 @@ export function createAi({
 
   async function transcribe(args = {}) {
     assertKey();
-    const { filePath, prompt, keywords, languages } = args || {};
+    const { filePath, prompt, keywords, languages, signal, timeoutMs, totalTimeoutMs } = args || {};
     if (!filePath || typeof filePath !== 'string') {
       throw new AiError('transcribe requires filePath', { code: 'invalid_argument', retryable: false });
     }
@@ -297,7 +345,7 @@ export function createAi({
     };
 
     const { data } = await requestWithRetry({
-      externalSignal: undefined,
+      externalSignal: signal, timeoutMs, totalTimeoutMs,
       makeRequest: (sig) => fetchImpl(`${base}/audio/transcriptions`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}` },

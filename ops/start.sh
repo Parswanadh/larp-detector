@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Start the real backend in the foreground with an auto-restart loop (backoff).
-# Writes the supervisor PID to data/logs/larp.pid and appends server output to
-# data/logs/server.log (data/ is git-ignored). Never prints a secret.
+# Writes the supervisor (bash) PID to data/logs/larp.pid and the CURRENT node
+# child PID to data/logs/node.pid (rewritten on every child restart), and
+# appends server output to data/logs/server.log (data/ is git-ignored).
+# Never prints a secret. Load/monitoring tools should use node.pid for the
+# server process itself and larp.pid for the supervisor.
 # Stop it with ops/stop.sh (or Ctrl-C / SIGTERM).
 set -euo pipefail
 
@@ -21,6 +24,7 @@ PORT="${PORT:-8787}"
 
 LOG_DIR="data/logs"
 PID_FILE="${LOG_DIR}/larp.pid"
+NODE_PID_FILE="${LOG_DIR}/node.pid"
 LOG_FILE="${LOG_DIR}/server.log"
 mkdir -p "${LOG_DIR}" data
 
@@ -54,9 +58,11 @@ while [[ "${STOPPING}" -eq 0 ]]; do
   # apart from lifecycle lines (no env values, no keys).
   node --env-file-if-exists=.env server/index.js >> "${LOG_FILE}" 2>&1 &
   CHILD=$!
+  echo "${CHILD}" > "${NODE_PID_FILE}"
   STATUS=0
   wait "${CHILD}" || STATUS=$?
   CHILD=""
+  rm -f "${NODE_PID_FILE}"
   [[ "${STOPPING}" -eq 1 ]] && break
   RAN_FOR=$((SECONDS - STARTED))
   if [[ "${RAN_FOR}" -ge 60 ]]; then BACKOFF=1; fi
@@ -66,5 +72,5 @@ while [[ "${STOPPING}" -eq 0 ]]; do
   [[ "${BACKOFF}" -gt 30 ]] && BACKOFF=30
 done
 
-rm -f "${PID_FILE}"
+rm -f "${PID_FILE}" "${NODE_PID_FILE}"
 echo "start.sh: stopped."
