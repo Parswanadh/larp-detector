@@ -3,7 +3,7 @@
   "info": {
     "title": "larp-detector API",
     "version": "1.0.0",
-    "description": "Public game API + admin API, matching the real server (server/index.js, server/game/routes.js, server/rules/routes.js). JSON unless stated. All /api/* responses carry Cache-Control: no-store. Public game routes send CORS headers (Access-Control-Allow-Origin from CORS_ORIGINS env or *, methods GET,POST,PUT,DELETE,OPTIONS); /api/rules and /api/rubric/* send no CORS headers and have no OPTIONS handler. Errors: {error,message?,details?} (unauthorized returns only error). JSON request bodies over 64 KiB -> 413 payload_too_large. Server refuses to start without ADMIN_TOKEN."
+    "description": "Public game API + admin API, matching the real server (server/index.js, server/game/routes.js, server/rules/routes.js). JSON unless stated. All /api/* responses carry Cache-Control: no-store. Public game routes send CORS headers (Access-Control-Allow-Origin from CORS_ORIGINS env or *, methods GET,POST,PUT,DELETE,OPTIONS); /api/rules and /api/rubric/* send no CORS headers and have no OPTIONS handler. Errors: {error,message?,details?} (unauthorized returns only error). JSON request bodies over 64 KiB -> 413 payload_too_large. Server refuses to start without ADMIN_TOKEN. Additive (sec-fix): when CORS_ORIGINS is set (or the __same_origin_only__ strict sentinel applies), state-changing POST/PUT/DELETE requests carrying a foreign Origin header -> 403 origin_not_allowed (no-Origin non-browser clients and same-host Origins pass; default * behaviour unchanged when unset); admin auth failures are throttled per IP (10 failures/min -> 429 rate_limited with Retry-After, ~5min lockout, success resets)."
   },
   "servers": [
     {

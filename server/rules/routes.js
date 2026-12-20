@@ -3,6 +3,7 @@ import { isAuthorized } from '../auth.js';
 import { ApiError, discardBody, notFound, readJsonObject, sendJson, unauthorized, validationFailed } from './http.js';
 import { createRulesService } from './service.js';
 import { validateCreate, validateUpdate } from './validate.js';
+import { createAuthFailureLimiter, clientIp } from '../game/limits.js';
 
 function decodeSegment(seg) {
   try {
@@ -12,7 +13,8 @@ function decodeSegment(seg) {
   }
 }
 
-export function createApiHandler({ db, adminToken }) {
+export function createApiHandler({ db, adminToken, authFailureLimiter: injectedAuthFailureLimiter } = {}) {
+  const authFailureLimiter = injectedAuthFailureLimiter || createAuthFailureLimiter();
   const svc = createRulesService(db);
   svc.seedIfEmpty();
 
@@ -25,9 +27,18 @@ export function createApiHandler({ db, adminToken }) {
       return sendJson(res, 200, { ok: true, rubric_version: svc.latestVersion() });
     }
 
-    if (!isAuthorized(req, adminToken)) {
-      await discardBody(req);
-      throw unauthorized();
+    // SV-01/R3: admin auth-failure throttle (429 rate_limited + Retry-After; success resets).
+    {
+      const ip = clientIp(req);
+      const lock = authFailureLimiter.check(ip);
+      if (!lock.ok) { res.setHeader('Retry-After', String(lock.retryAfter)); await discardBody(req).catch(() => {}); throw new ApiError(429, 'rate_limited', 'Too many failed attempts'); }
+      if (!isAuthorized(req, adminToken)) {
+        const frl = authFailureLimiter.recordFailure(ip);
+        await discardBody(req).catch(() => {});
+        if (!frl.ok) { res.setHeader('Retry-After', String(frl.retryAfter)); throw new ApiError(429, 'rate_limited', 'Too many failed attempts'); }
+        throw unauthorized();
+      }
+      authFailureLimiter.reset(ip);
     }
 
     const [a, b, c] = parts;
@@ -78,7 +89,7 @@ export function createApiHandler({ db, adminToken }) {
     throw notFound();
   }
 
-  return { handle, service: svc };
+  return { handle, service: svc, authFailureLimiter };
 }
 
 export { ApiError };

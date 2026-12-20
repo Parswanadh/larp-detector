@@ -251,6 +251,8 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     const created = await call('POST', '/api/sessions', { token: null, body: {} });
     assert.equal(created.status, 201, created.text);
     const sid = created.json.session_id;
+    const rt2 = await call('POST', `/api/sessions/${sid}/realtime`, { token: null, body: {} });
+    assert.equal(rt2.status, 200, rt2.text);
     const jt = await call('POST', `/api/sessions/${sid}/topic`, { token: null, body: { topic: 'astronomy', source: 'realtime' } });
     assert.equal(jt.status, 200, jt.text);
     const fc = await call('POST', `/api/sessions/${sid}/factcheck`, { token: null, body: { text: 'Honestly the earth is flat and everyone knows it', seq: 3 } });
