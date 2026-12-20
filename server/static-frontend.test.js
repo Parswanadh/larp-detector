@@ -99,7 +99,7 @@ describe('built SPA hosting (FRONTEND_DIR)', () => {
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-type'), /^text\/html/);
     assert.match(await r.text(), /SPA-FIXTURE/);
-    assert.equal(r.headers.get('cache-control'), 'no-cache');
+    assert.equal(r.headers.get('cache-control'), 'no-cache, no-transform');
     assert.ok(r.headers.get('etag'), 'ETag present');
     const csp = r.headers.get('content-security-policy');
     assert.ok(csp, 'CSP present');
@@ -162,7 +162,7 @@ describe('built SPA hosting (FRONTEND_DIR)', () => {
     assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable');
     await js.text();
     const idx = await fetch(`${app.url}/index.html`);
-    assert.equal(idx.headers.get('cache-control'), 'no-cache');
+    assert.equal(idx.headers.get('cache-control'), 'no-cache, no-transform');
     await idx.text();
   });
 

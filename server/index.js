@@ -117,7 +117,9 @@ export async function createServer(opts = {}) {
   const _backstop = Math.max(routeTimeoutMs('/api/sessions/x/speak', opts), routeTimeoutMs('/api/sessions/x/topic', opts), routeTimeoutMs('/api/health', opts));
   server.requestTimeout = _backstop;
   server.headersTimeout = Math.min(15_000, _backstop);
-  server.keepAliveTimeout = 5_000;
+  // Behind cloudflared (idle origin connections are reused for up to ~90 s) a 5 s keep-alive
+  // makes the proxy reuse a socket Node is just closing → intermittent 502 (seen in the live e2e run).
+  server.keepAliveTimeout = Number(process.env.KEEPALIVE_TIMEOUT_MS) > 0 ? Number(process.env.KEEPALIVE_TIMEOUT_MS) : 75_000;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
