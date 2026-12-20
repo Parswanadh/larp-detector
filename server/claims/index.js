@@ -113,7 +113,7 @@ export async function verifyClaims({
       instructions: extractionInstructions({ scenarioCard: card }),
       input: extractionInput({ transcript, topic, scenarioCard: card }),
       schema: { name: EXTRACT_SCHEMA_NAME, schema: EXTRACT_SCHEMA },
-      reasoning_effort: 'low',
+      reasoning_effort: process.env.CLAIMS_EXTRACT_EFFORT || 'low',
       max_output_tokens: 1200,
     });
     const json = res?.json;

@@ -61,7 +61,7 @@ export function verificationInstructions({ type = 'world_fact', isAbsolute = fal
       + '"implausible" (possible in principle but extremely unlikely / absolute or metric claim without qualification), '
       + '"unverifiable" (cannot be checked from available knowledge — never guess).',
     'confidence is 0..1: how sure you are of the verdict itself.',
-    'correction: a short plain-text correction or correct value, or "" if none. rationale: one or two short sentences explaining the verdict.',
+    'correction: a short plain-text correction or correct value, or "" if none. rationale: ONE short sentence (at most 20 words) explaining the verdict. correction: at most 15 words.',
   ];
   if (type === 'scenario_fact') {
     lines.push('This is a scenario_fact claim: verify it ONLY against the scenario card provided. '

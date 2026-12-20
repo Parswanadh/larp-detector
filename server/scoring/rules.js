@@ -132,6 +132,7 @@ function buildInstructions(rules) {
     'You are a strict rubric scorer for a bluffing-detection game.',
     'Score EACH rule below independently on a 0..1 scale: 0 = no evidence of bluffing for that rule, 1 = strongest evidence of bluffing for that rule.',
     'For every rule return score, confidence, reasoning, why_not_higher, why_not_lower and evidence.',
+    'BE CONCISE (latency matters): reasoning at most 25 words; why_not_higher and why_not_lower at most 12 words each; at most 1 short verbatim evidence quote per rule (empty list when none); summary at most 45 words.',
     'Evidence quotes MUST be copied verbatim as exact substrings of the transcript.',
     'Rules with signal "audio" can only be judged from transcript proxies such as filler words (um, uh), restarts and repetitions visible in the transcript; give them low confidence (at most 0.5).',
     'Also write a "summary": 2-3 sentences of plain English explaining the overall judgment.',
@@ -196,6 +197,7 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
             : `${instructions}\nIMPORTANT: your previous response failed validation. Return only JSON matching the schema exactly.`,
         input,
         schema: { name: 'bluff_rule_scores', schema: SCHEMA },
+        reasoning_effort: process.env.RULES_REASONING_EFFORT || 'low',
         max_output_tokens: 4000,
       });
       usage.input_tokens += isFiniteNumber(res?.usage?.input_tokens) ? res.usage.input_tokens : 0;
