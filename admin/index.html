@@ -36,6 +36,14 @@
 
     <!-- Dashboard -->
     <section id="dashboard" hidden>
+      <div class="tabs" role="tablist" aria-label="Admin sections" id="tablist">
+        <button type="button" role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="true">Rules</button>
+        <button type="button" role="tab" id="tab-reports" aria-controls="panel-reports" aria-selected="false" tabindex="-1">Reports</button>
+        <button type="button" role="tab" id="tab-scenarios" aria-controls="panel-scenarios" aria-selected="false" tabindex="-1">Scenarios</button>
+        <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+      </div>
+
+      <section id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0">
       <dl class="summary" aria-label="Rubric summary">
         <div><dt>Rubric version</dt><dd id="s-version">–</dd></div>
         <div><dt>Enabled rules</dt><dd id="s-count">–</dd></div>
@@ -79,6 +87,60 @@
             <p class="muted">Select a version.</p>
           </div>
         </div>
+      </section>
+      </section><!-- /panel-rules -->
+
+      <section id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" tabindex="0" hidden>
+        <div id="reports-list-view">
+          <div class="toolbar">
+            <button type="button" id="reports-refresh" class="btn">Refresh reports</button>
+            <span id="reports-count" class="muted small" role="status"></span>
+          </div>
+          <p id="reports-empty" class="muted" hidden>No reports yet.</p>
+          <div class="table-wrap">
+            <table id="reports-table" class="data-table">
+              <caption class="sr-only">Recent reports, newest first</caption>
+              <thead><tr><th scope="col">Time</th><th scope="col">Topic</th><th scope="col">Scenario</th><th scope="col">Access</th><th scope="col">Bluff score</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Rubric</th></tr></thead>
+              <tbody id="reports-body"></tbody>
+            </table>
+          </div>
+          <div class="toolbar">
+            <button type="button" id="reports-more" class="btn" hidden>Load more</button>
+          </div>
+        </div>
+        <div id="report-detail" hidden></div>
+      </section>
+
+      <section id="panel-scenarios" role="tabpanel" aria-labelledby="tab-scenarios" tabindex="0" hidden>
+        <div class="toolbar">
+          <button type="button" id="add-scenario" class="btn primary">New scenario</button>
+          <button type="button" id="scenarios-refresh" class="btn">Refresh</button>
+        </div>
+        <p id="scenarios-empty" class="muted" hidden>No scenarios yet.</p>
+        <div class="table-wrap">
+          <table id="scenarios-table" class="data-table">
+            <caption class="sr-only">Scenarios</caption>
+            <thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Enabled</th><th scope="col"># templates</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="scenarios-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+        <form id="settings-form" novalidate class="card">
+          <h2>Access threshold</h2>
+          <p class="hint">Access is granted if bluff score is below this threshold. Scores at or above it are denied (default 50).</p>
+          <div class="field">
+            <label for="set-number">Access threshold (1–99)</label>
+            <div class="weight-row">
+              <input id="set-range" type="range" min="1" max="99" step="1" aria-label="Access threshold slider">
+              <input id="set-number" name="access_threshold" type="number" min="1" max="99" step="1" inputmode="numeric" aria-describedby="e-access_threshold">
+            </div>
+            <p class="error-text" id="e-access_threshold" hidden></p>
+          </div>
+          <p id="settings-form-error" class="error-text" role="alert" hidden></p>
+          <button type="submit" class="btn primary" id="settings-save">Save settings</button>
+        </form>
       </section>
     </section>
   </main>
@@ -155,6 +217,35 @@
         <button type="button" class="btn" id="rule-cancel">Cancel</button>
         <button type="submit" class="btn primary" id="rule-save">Save</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- Add / edit scenario -->
+  <dialog id="scenario-dialog" class="wide" aria-labelledby="scenario-dialog-title">
+    <form id="scenario-form" novalidate>
+      <h2 id="scenario-dialog-title">Scenario</h2>
+      <p id="scenario-id-line" class="muted small"></p>
+      <div class="field"><label for="sc-name">Name</label><input id="sc-name" type="text" autocomplete="off" aria-describedby="e-sc-name"><p class="error-text" id="e-sc-name" hidden></p></div>
+      <div class="field"><label for="sc-mission">Mission</label><textarea id="sc-mission" rows="3" aria-describedby="e-sc-mission"></textarea><p class="error-text" id="e-sc-mission" hidden></p></div>
+      <div class="field inline"><input id="sc-enabled" type="checkbox" role="switch"><label for="sc-enabled">Enabled</label></div>
+      <fieldset class="sub"><legend>Character card <span class="muted">(optional — leave blank for none)</span></legend>
+        <div class="field"><label for="cc-name">Card name</label><input id="cc-name" type="text" autocomplete="off"><p class="error-text" id="e-cc-name" hidden></p></div>
+        <div class="field"><label for="cc-invitation">Invitation</label><input id="cc-invitation" type="text" autocomplete="off"><p class="error-text" id="e-cc-invitation" hidden></p></div>
+        <div class="field"><label for="cc-reason">Reason</label><input id="cc-reason" type="text" autocomplete="off"><p class="error-text" id="e-cc-reason" hidden></p></div>
+        <div class="field"><label for="cc-facts">Facts (one per line)</label><textarea id="cc-facts" rows="3"></textarea><p class="error-text" id="e-cc-facts" hidden></p></div>
+      </fieldset>
+      <fieldset class="sub"><legend>Script</legend>
+        <div class="field"><label for="sc-intro">Intro</label><textarea id="sc-intro" rows="3" aria-describedby="e-sc-intro"></textarea><p class="error-text" id="e-sc-intro" hidden></p></div>
+        <div class="field"><label for="sc-ask_topic">Ask topic</label><input id="sc-ask_topic" type="text" aria-describedby="e-sc-ask_topic"><p class="error-text" id="e-sc-ask_topic" hidden></p></div>
+        <div class="field"><label for="sc-start_larp">Start LARP <span class="muted">(must contain {topic})</span></label><textarea id="sc-start_larp" rows="2" aria-describedby="e-sc-start_larp"></textarea><p class="error-text" id="e-sc-start_larp" hidden></p></div>
+        <div class="field"><label for="sc-thinking">Thinking</label><input id="sc-thinking" type="text" aria-describedby="e-sc-thinking"><p class="error-text" id="e-sc-thinking" hidden></p></div>
+        <div class="field"><label for="sc-judging_lines">Judging lines (one per line, 2–5)</label><textarea id="sc-judging_lines" rows="4" aria-describedby="e-sc-judging_lines"></textarea><p class="error-text" id="e-sc-judging_lines" hidden></p></div>
+      </fieldset>
+      <fieldset class="sub"><legend>Review templates <span class="muted">(one string per line, 1–5 lines per band; may contain {topic})</span></legend>
+        <div id="sc-templates"></div>
+      </fieldset>
+      <p class="error-text" id="scenario-form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="btn" id="scenario-cancel">Cancel</button><button type="submit" class="btn primary" id="scenario-save">Save</button></div>
     </form>
   </dialog>
 

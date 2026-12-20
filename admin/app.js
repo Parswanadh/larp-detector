@@ -1,7 +1,8 @@
 // Admin dashboard. All server-provided text is rendered with textContent / DOM APIs only (never innerHTML).
 import { api, ApiError, tokenStore } from './api.js';
 import {
-  LIMITS, computeShares, detailsToMap, diffRule, formatShare, slugify, validateField, validateRule,
+  LIMITS, TEMPLATE_BANDS, computeShares, countTemplates, detailsToMap, diffRule, formatPercent01, formatScore,
+  formatShare, linesToText, parseLines, slugify, validateField, validateRule, validateScenario, validateThreshold,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -578,5 +579,246 @@ $('toggle-history').addEventListener('click', async () => {
 /* ---------- toolbar ---------- */
 $('add-rule').addEventListener('click', () => openRuleDialog(null));
 $('refresh').addEventListener('click', refresh);
+
+/* ================= Phase 2: tabs, settings, reports, scenarios ================= */
+const TAB_NAMES = ['rules', 'reports', 'scenarios', 'settings'];
+let activeTab = 'rules';
+const loaded = { reports: false, scenarios: false, settings: false };
+function activateTab(name, focus = false) {
+  activeTab = name;
+  for (const n of TAB_NAMES) {
+    const tab = $(`tab-${n}`); const panel = $(`panel-${n}`);
+    tab.setAttribute('aria-selected', String(n === name));
+    tab.tabIndex = n === name ? 0 : -1;
+    panel.hidden = n !== name;
+  }
+  if (focus) $(`tab-${name}`).focus();
+  if (name === 'settings') loadSettings().catch((e) => reportError('Could not load settings', e));
+  if (name === 'reports' && !loaded.reports) loadReports(true).catch((e) => reportError('Could not load reports', e));
+  if (name === 'scenarios') loadScenarios().catch((e) => reportError('Could not load scenarios', e));
+}
+for (const n of TAB_NAMES) $(`tab-${n}`).addEventListener('click', () => activateTab(n));
+$('tablist').addEventListener('keydown', (ev) => {
+  const focused = (ev.target.id || '').replace(/^tab-/, '');
+  const idx = TAB_NAMES.includes(focused) ? TAB_NAMES.indexOf(focused) : TAB_NAMES.indexOf(activeTab);
+  let next = null;
+  if (ev.key === 'ArrowRight') next = TAB_NAMES[(idx + 1) % TAB_NAMES.length];
+  else if (ev.key === 'ArrowLeft') next = TAB_NAMES[(idx - 1 + TAB_NAMES.length) % TAB_NAMES.length];
+  else if (ev.key === 'Home') next = TAB_NAMES[0];
+  else if (ev.key === 'End') next = TAB_NAMES[TAB_NAMES.length - 1];
+  if (next) { ev.preventDefault(); activateTab(next, true); }
+});
+
+/* ---------- Settings ---------- */
+function setSettingsError(msg) { const p = $('e-access_threshold'); p.hidden = !msg; p.textContent = msg || ''; $('set-number').setAttribute('aria-invalid', msg ? 'true' : 'false'); if (!msg) $('set-number').removeAttribute('aria-invalid'); }
+async function loadSettings() {
+  const data = await api('GET', '/api/settings');
+  $('set-range').value = String(data.access_threshold); $('set-number').value = String(data.access_threshold);
+  loaded.settings = true;
+}
+$('set-range').addEventListener('input', (ev) => { $('set-number').value = ev.target.value; setSettingsError(''); });
+$('set-number').addEventListener('input', (ev) => { const n = Number(ev.target.value); if (Number.isInteger(n) && n >= 1 && n <= 99) $('set-range').value = String(n); setSettingsError(''); });
+$('settings-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const raw = $('set-number').value.trim(); const v = raw === '' ? NaN : Number(raw);
+  const msg = validateThreshold(v);
+  if (msg) { setSettingsError(msg); $('set-number').focus(); return; }
+  setSettingsError(''); $('settings-form-error').hidden = true;
+  try {
+    const saved = await api('PUT', '/api/settings', { access_threshold: v });
+    $('set-range').value = String(saved.access_threshold); $('set-number').value = String(saved.access_threshold);
+    toast(`Access threshold saved: ${saved.access_threshold}.`, 'success');
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Save failed', e); return; }
+    const map = e instanceof ApiError ? detailsToMap(e.details) : {};
+    if (map.access_threshold) setSettingsError(map.access_threshold);
+    else { const p = $('settings-form-error'); p.hidden = false; p.textContent = e.message || 'Save failed.'; }
+  }
+});
+
+/* ---------- Reports ---------- */
+const REPORT_PAGE = 10;
+let reportItems = [];
+function bluffBar(score) {
+  const pct = typeof score === 'number' ? Math.max(0, Math.min(100, score)) : 0;
+  const fill = h('span', { class: 'share-fill' }); fill.style.setProperty('--w', `${pct}%`);
+  return h('div', { class: 'share' }, h('span', { class: 'share-track', role: 'img', 'aria-label': `Bluff score ${formatScore(score)}` }, fill), h('span', { class: 'share-num', text: formatScore(score) }));
+}
+function badge(text, cls) { return h('span', { class: `badge ${cls || ''}`.trim(), text: String(text ?? '–') }); }
+function renderReports() {
+  const body = $('reports-body');
+  body.replaceChildren(...reportItems.map((r) => {
+    const topicBtn = h('button', { type: 'button', class: 'linkbtn', text: r.topic || '(no topic)', 'aria-label': `View report ${r.topic || ''}`, on: { click: () => openReport(r.session_id) } });
+    return h('tr', { dataset: { id: r.session_id } },
+      cell('Time', h('time', { datetime: r.created_at, text: fmtTime(r.created_at) })),
+      cell('Topic', topicBtn),
+      cell('Scenario', r.scenario_id),
+      cell('Access', badge(r.access, r.access)),
+      cell('Bluff score', bluffBar(r.bluff_score)),
+      cell('Verdict', badge(r.verdict, `verdict-${r.verdict}`)),
+      cell('Confidence', formatPercent01(r.confidence)),
+      cell('Rubric', r.rubric_version == null ? '–' : `v${r.rubric_version}`));
+  }));
+  $('reports-empty').hidden = reportItems.length > 0;
+  $('reports-count').textContent = reportItems.length ? `${reportItems.length} loaded` : '';
+  $('reports-more').hidden = reportItems.length < REPORT_PAGE;
+}
+async function loadReports(reset = false) {
+  if (reset) { reportItems = []; $('report-detail').hidden = true; $('reports-list-view').hidden = false; }
+  const before = (!reset && reportItems.length) ? reportItems[reportItems.length - 1].created_at : null;
+  const qs = new URLSearchParams({ limit: String(REPORT_PAGE) }); if (before) qs.set('before', before);
+  const data = await api('GET', `/api/reports?${qs.toString()}`);
+  reportItems = reset ? data : [...reportItems, ...data];
+  loaded.reports = true;
+  renderReports();
+  if (data.length < REPORT_PAGE) $('reports-more').hidden = true;
+}
+$('reports-more').addEventListener('click', () => loadReports(false).catch((e) => reportError('Could not load more reports', e)));
+$('reports-refresh').addEventListener('click', () => loadReports(true).catch((e) => reportError('Could not load reports', e)));
+
+function kvList(pairs) {
+  return h('dl', { class: 'kv' }, pairs.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v == null || v === '' ? '–' : String(v) }))));
+}
+function dataTable(headers, rows) {
+  const bodyRows = rows.length ? rows : [h('tr', {}, h('td', { colspan: headers.length, class: 'empty', text: 'None.' }))];
+  const table = h('table', { class: 'data-table' },
+    h('thead', {}, h('tr', {}, headers.map((t) => h('th', { scope: 'col', text: t })))),
+    h('tbody', {}, bodyRows));
+  return h('div', { class: 'table-wrap' }, table);
+}
+async function openReport(sessionId) {
+  const box = $('report-detail');
+  box.hidden = false; $('reports-list-view').hidden = true;
+  box.replaceChildren(h('p', { class: 'muted', text: 'Loading report…' }));
+  let r;
+  try { r = await api('GET', `/api/reports/${encodeURIComponent(sessionId)}`); }
+  catch (e) { reportError('Could not load report', e); box.hidden = true; $('reports-list-view').hidden = false; return; }
+  const ruleName = (rs) => rs.name || state.rules.find((x) => x.id === rs.rule_id)?.name || rs.rule_id;
+  const ruleRows = (r.rule_scores || []).map((rs) => h('tr', {},
+    cell('Rule', h('div', {}, h('div', { class: 'rule-name', text: ruleName(rs) }), h('div', { class: 'mono muted', text: rs.rule_id || '' }))),
+    cell('Score', bluffBar(typeof rs.score === 'number' ? rs.score * 100 : rs.score)),
+    cell('Confidence', formatPercent01(rs.confidence)),
+    cell('Reasoning', rs.reasoning || '–'),
+    cell('Why not higher / lower', h('div', {}, h('div', {}, `Not higher: ${rs.why_not_higher || '–'}`), h('div', {}, `Not lower: ${rs.why_not_lower || '–'}`))),
+    cell('Evidence', h('ul', {}, (rs.evidence || []).map((ev) => h('li', { text: typeof ev === 'string' ? ev : (ev.quote || '') }))))));
+  const claimRows = (r.claim_checks || []).map((c) => h('tr', {},
+    cell('Claim', c.claim || '–'), cell('Quote', c.quote || '–'), cell('Type', c.type || '–'),
+    cell('Verdict', badge(c.verdict, `verdict-${c.verdict}`)), cell('Confidence', formatPercent01(c.confidence)),
+    cell('Correction', c.correction || '–'), cell('Rationale', c.rationale || '–'),
+    cell('Escalated', c.escalated ? 'Yes' : 'No')));
+  const timings = r.timings_ms ? Object.entries(r.timings_ms).map(([k, v]) => [k, `${v} ms`]) : [];
+  const models = r.models ? Object.entries(r.models).map(([k, v]) => [k, v]) : [];
+  const usage = r.usage ? Object.entries(r.usage).map(([k, v]) => [k, v]) : [];
+  box.replaceChildren(
+    h('div', { class: 'toolbar' },
+      h('button', { type: 'button', class: 'btn', text: '← Back to reports', on: { click: () => { box.hidden = true; $('reports-list-view').hidden = false; } } }),
+      h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'btn danger', text: 'Delete report', on: { click: async () => {
+        const yes = await confirmDialog({ title: 'Delete report?', message: 'Delete this report permanently?', confirmLabel: 'Delete', danger: true });
+        if (!yes) return;
+        try { await api('DELETE', `/api/reports/${encodeURIComponent(r.session_id)}`); reportItems = reportItems.filter((x) => x.session_id !== r.session_id); box.hidden = true; $('reports-list-view').hidden = false; renderReports(); toast('Report deleted.', 'success'); }
+        catch (e) { reportError('Could not delete report', e); }
+      } } })),
+    h('h2', { text: r.topic || 'Report' }),
+    kvList([['Access', r.access], ['Review line', r.review_line], ['Summary', r.summary], ['Band', r.band], ['Bluff score', formatScore(r.bluff_score)], ['Verdict', r.verdict], ['Confidence', formatPercent01(r.confidence)], ['Rubric version', r.rubric_version == null ? '–' : `v${r.rubric_version}`], ['Threshold', r.threshold], ['Scenario', r.scenario_id], ['Session', r.session_id], ['Created', fmtTime(r.created_at)]]),
+    (r.highlights && r.highlights.length) ? h('div', { class: 'card' }, h('h3', { text: 'Highlights' }), h('ul', {}, r.highlights.map((x) => h('li', { text: String(x) })))) : h('span', { hidden: true }),
+    h('h3', { text: 'Rule scores' }), dataTable(['Rule', 'Score', 'Confidence', 'Reasoning', 'Why not higher/lower', 'Evidence'], ruleRows),
+    h('h3', { text: 'Claim checks' , class: 'mt' }), dataTable(['Claim', 'Quote', 'Type', 'Verdict', 'Confidence', 'Correction', 'Rationale', 'Escalated'], claimRows),
+    h('h3', { text: 'Injection' , class: 'mt' }),
+    h('p', {}, `Detected: ${r.injection?.detected ? 'yes' : 'no'}`),
+    (r.injection?.matches?.length) ? h('ul', {}, r.injection.matches.map((x) => h('li', { text: String(x) }))) : h('span', { hidden: true }),
+    (r.not_evaluated?.length) ? h('p', { class: 'muted' }, `Not evaluated: ${r.not_evaluated.join(', ')}`) : h('span', { hidden: true }),
+    h('h3', { text: 'Transcripts' , class: 'mt' }),
+    h('h4', { text: 'Topic transcript' }), h('pre', { class: 'transcript', text: r.transcripts?.topic || '–' }),
+    h('h4', { text: 'LARP transcript' }), h('pre', { class: 'transcript', text: r.transcripts?.larp || '–' }),
+    h('h3', { text: 'Timings' , class: 'mt' }), kvList(timings),
+    h('h3', { text: 'Models' }), kvList(models),
+    h('h3', { text: 'Usage' }), kvList(usage),
+  );
+  box.querySelector('button')?.focus();
+}
+
+/* ---------- Scenarios ---------- */
+let scenarioItems = [];
+const SC_ERR = { name: 'e-sc-name', mission: 'e-sc-mission', enabled: null, 'character_card.name': 'e-cc-name', 'character_card.invitation': 'e-cc-invitation', 'character_card.reason': 'e-cc-reason', 'character_card.facts': 'e-cc-facts', 'script.intro': 'e-sc-intro', 'script.ask_topic': 'e-sc-ask_topic', 'script.start_larp': 'e-sc-start_larp', 'script.thinking': 'e-sc-thinking', 'script.judging_lines': 'e-sc-judging_lines' };
+function scError(field, message) {
+  const id = field.startsWith('templates.') ? `e-${field.replace('templates.', 'tpl-')}` : SC_ERR[field];
+  if (!id || !$(id)) return false;
+  const p = $(id); p.hidden = !message; p.textContent = message || '';
+  return true;
+}
+function clearScenarioErrors() { for (const id of [...Object.values(SC_ERR), ...TEMPLATE_BANDS.map((b) => `e-tpl-${b}`), 'scenario-form-error']) { const el = $(id); if (el) { el.hidden = true; el.textContent = ''; } } }
+function showScenarioErrors(errors) {
+  const general = []; let firstEl = null;
+  for (const { field, message } of errors) {
+    if (field.startsWith('templates.')) { if (scError(field, message)) firstEl = firstEl || $(`tpl-${field.slice(10)}`); }
+    else if (scError(field, message)) { const map = { name: 'sc-name', mission: 'sc-mission', 'script.intro': 'sc-intro', 'script.ask_topic': 'sc-ask_topic', 'script.start_larp': 'sc-start_larp', 'script.thinking': 'sc-thinking', 'script.judging_lines': 'sc-judging_lines', 'character_card.name': 'cc-name', 'character_card.invitation': 'cc-invitation', 'character_card.reason': 'cc-reason', 'character_card.facts': 'cc-facts' }; firstEl = firstEl || $(map[field]); }
+    else general.push(field ? `${field}: ${message}` : message);
+  }
+  if (general.length) { const p = $('scenario-form-error'); p.hidden = false; p.textContent = general.join('; '); }
+  if (firstEl) firstEl.focus();
+  return errors.length > 0;
+}
+function buildTemplateFields() {
+  const wrap = $('sc-templates'); wrap.replaceChildren(...TEMPLATE_BANDS.map((band) => h('div', { class: 'field' },
+    h('label', { for: `tpl-${band}`, text: band }),
+    h('textarea', { id: `tpl-${band}`, rows: 3, 'aria-describedby': `e-tpl-${band}` }),
+    h('p', { class: 'error-text', id: `e-tpl-${band}`, hidden: true }))));
+}
+buildTemplateFields();
+function readScenarioForm() {
+  const ccName = $('cc-name').value.trim(), ccInv = $('cc-invitation').value.trim(), ccReason = $('cc-reason').value.trim(), facts = parseLines($('cc-facts').value);
+  const character_card = (!ccName && !ccInv && !ccReason && !facts.length) ? null : { name: ccName, invitation: ccInv, reason: ccReason, facts };
+  const templates = {}; for (const b of TEMPLATE_BANDS) templates[b] = parseLines($(`tpl-${b}`).value);
+  return { name: $('sc-name').value.trim(), mission: $('sc-mission').value, character_card, enabled: $('sc-enabled').checked,
+    script: { intro: $('sc-intro').value, ask_topic: $('sc-ask_topic').value, start_larp: $('sc-start_larp').value, thinking: $('sc-thinking').value, judging_lines: parseLines($('sc-judging_lines').value) },
+    templates };
+}
+let editingScenario = null;
+function openScenarioDialog(sc) {
+  editingScenario = sc || null; clearScenarioErrors();
+  $('scenario-dialog-title').textContent = sc ? 'Edit scenario' : 'New scenario';
+  $('scenario-id-line').textContent = sc ? `ID: ${sc.id}` : 'ID will be generated from the name.';
+  $('sc-name').value = sc?.name || ''; $('sc-mission').value = sc?.mission || ''; $('sc-enabled').checked = sc ? !!sc.enabled : true;
+  const cc = sc?.character_card; $('cc-name').value = cc?.name || ''; $('cc-invitation').value = cc?.invitation || ''; $('cc-reason').value = cc?.reason || ''; $('cc-facts').value = linesToText(cc?.facts || []);
+  $('sc-intro').value = sc?.script?.intro || ''; $('sc-ask_topic').value = sc?.script?.ask_topic || '';
+  $('sc-start_larp').value = sc?.script?.start_larp || 'Alright, start LARPing about {topic}. Convince me.';
+  $('sc-thinking').value = sc?.script?.thinking || ''; $('sc-judging_lines').value = linesToText(sc?.script?.judging_lines || []);
+  for (const b of TEMPLATE_BANDS) $(`tpl-${b}`).value = linesToText(sc?.templates?.[b] || [`Review line for ${b} about {topic}.`]);
+  $('scenario-dialog').showModal(); $('sc-name').focus();
+}
+$('scenario-cancel').addEventListener('click', () => $('scenario-dialog').close());
+$('scenario-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault(); clearScenarioErrors();
+  const values = readScenarioForm();
+  const errors = validateScenario(values);
+  if (!editingScenario) { const slug = slugify(values.name); if (slug && scenarioItems.some((s) => s.id === slug) && !errors.some((e) => e.field === 'name')) errors.push({ field: 'name', message: `a scenario with ID “${slug}” already exists` }); }
+  if (showScenarioErrors(errors)) return;
+  $('scenario-save').disabled = true;
+  try {
+    const saved = editingScenario ? await api('PUT', `/api/scenarios/${encodeURIComponent(editingScenario.id)}`, values) : await api('POST', '/api/scenarios', values);
+    $('scenario-dialog').close(); toast(`Saved scenario “${saved.name}”.`, 'success'); await loadScenarios();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Save failed', e); return; }
+    if (e instanceof ApiError && e.code === 'validation_failed') { const map = detailsToMap(e.details); const list = Object.entries(map).map(([field, message]) => ({ field, message })); if (!list.length) list.push({ field: '', message: e.message }); showScenarioErrors(list); }
+    else if (e instanceof ApiError && e.code === 'conflict') showScenarioErrors([{ field: 'name', message: e.message }]);
+    else { const p = $('scenario-form-error'); p.hidden = false; p.textContent = e.message; }
+  } finally { $('scenario-save').disabled = false; }
+});
+async function loadScenarios() {
+  scenarioItems = await api('GET', '/api/scenarios'); loaded.scenarios = true;
+  const body = $('scenarios-body');
+  body.replaceChildren(...scenarioItems.map((sc) => {
+    const toggle = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': `Enabled: ${sc.name}`, on: { change: async (ev2) => { try { await api('PUT', `/api/scenarios/${encodeURIComponent(sc.id)}`, { enabled: ev2.target.checked }); toast(`Scenario “${sc.name}” ${ev2.target.checked ? 'enabled' : 'disabled'}.`, 'success'); } catch (e) { ev2.target.checked = !ev2.target.checked; reportError('Could not update scenario', e); } } } });
+    toggle.checked = !!sc.enabled;
+    return h('tr', { dataset: { id: sc.id } },
+      cell('Name', sc.name), cell('ID', h('span', { class: 'mono', text: sc.id })),
+      cell('Enabled', toggle), cell('# templates', String(countTemplates(sc.templates))),
+      cell('Actions', h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small', text: 'Edit', 'aria-label': `Edit ${sc.name}`, on: { click: () => openScenarioDialog(sc) } }))));
+  }));
+  $('scenarios-empty').hidden = scenarioItems.length > 0;
+}
+$('add-scenario').addEventListener('click', () => openScenarioDialog(null));
+$('scenarios-refresh').addEventListener('click', () => loadScenarios().catch((e) => reportError('Could not load scenarios', e)));
 
 boot();
