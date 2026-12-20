@@ -72,6 +72,14 @@ describe('minter (fake fetch)', () => {
     assert.equal(body.session.type, 'realtime');
     assert.equal(body.session.audio.input.turn_detection.type, 'semantic_vad');
   });
+  test('GA top-level {value,expires_at} shape normalised', async () => {
+    const minter = createRealtimeMinter({
+      apiKey: 'sk-x',
+      fetchImpl: async () => ({ ok: true, json: async () => ({ value: 'ek_ga_top', expires_at: 1999999999, session: { model: 'gpt-realtime-2.1-mini' } }) }),
+    });
+    const out = await minter.mint({ sessionId: 's', scenario: SCENARIO, env: {} });
+    assert.deepEqual(out.client_secret, { value: 'ek_ga_top', expires_at: 1999999999 });
+  });
   test('disabled, upstream failure, malformed, timeout -> realtime_unavailable', async () => {
     const disabled = createRealtimeMinter({ apiKey: 'sk-x', fetchImpl: async () => { throw new Error('should not call'); } });
     await assert.rejects(() => disabled.mint({ sessionId: 's', scenario: SCENARIO, env: { REALTIME_ENABLED: '0' } }),

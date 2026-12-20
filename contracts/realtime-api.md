@@ -38,7 +38,8 @@ On any realtime failure the client falls back to the existing pipeline voice
 - Session must exist (`404 not_found`, `410 gone` if expired) and be
   `created|topic_done`; otherwise `409 already_submitted`.
 - Server mints an ephemeral secret via `POST https://api.openai.com/v1/realtime/client_secrets`
-  (GA shape, verified 2026-12-20 against `gpt-realtime-2.1-mini`):
+  (GA shape, verified 2026-12-20 against `gpt-realtime-2.1-mini`; upstream returns top-level
+  `{value, expires_at, session}` — this server normalises it to the `client_secret` shape below):
   `{session:{type:"realtime", model, instructions, output_modalities:["audio"],
   audio:{input:{transcription:{model}, turn_detection:{type:"semantic_vad", eagerness:"high",
   create_response:true, interrupt_response:true}}, output:{voice}}, tools:[set_topic, start_pitch],

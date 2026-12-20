@@ -186,8 +186,10 @@ export function createRealtimeMinter({
       let data;
       try { data = typeof res.json === 'function' ? await res.json() : JSON.parse(await res.text()); }
       catch { throw new RealtimeUnavailableError(); }
-      const value = data?.client_secret?.value;
-      const expires_at = data?.client_secret?.expires_at;
+      // GA client_secrets returns top-level {value, expires_at, session}; older beta
+      // nested {client_secret:{value,expires_at}}. Accept both, normalise to nested.
+      const value = data?.value ?? data?.client_secret?.value;
+      const expires_at = data?.expires_at ?? data?.client_secret?.expires_at;
       if (typeof value !== 'string' || !value.trim()) throw new RealtimeUnavailableError();
       if (!Number.isFinite(Number(expires_at))) throw new RealtimeUnavailableError();
       return { client_secret: { value, expires_at: Number(expires_at) }, model: session.model };
