@@ -49,6 +49,24 @@ export const BANTER_SEEDS = Object.freeze({
     'the-door-has-spoken: mock-oracle verdict, no cruelty, rematch openly invited',
     'blame the situation loudly: wrong day, wrong rope, wrong everything — still a no, still kind',
   ]),
+  // Hall of Fame name step (docs/PRD-HALL-OF-FAME.md §3/§8): ask playfully, then
+  // react once. Tease the moment, never the person; never claim to know them.
+  ask_name: Object.freeze([
+    '"okay, before the rope —" opener: pause the door business, make the name the urgent mystery first ("what do they call you?")',
+    'fake guest-list squint: "hold on, who am I even talking to?" — pretend the name should already be famous here',
+    '"name first, legend later" energy: brisk, playful filing-cabinet briskness, then hand over the floor',
+    'delighted double-take: a new arrival is an occasion, demand the name like it is good gossip',
+    'mock-formal introduction: announce that introductions are house law at this rope, then ask',
+    'suspicious-but-sweet: "mm, a mystery arrival — go on, un-mystery yourself with a name" shape',
+  ]),
+  name_react: Object.freeze([
+    'mock-reverent: "ohh, {name}…" — announce the name like a headliner entering, one beat of ceremony',
+    'suspicious delight: "{name}? that sounds like a larper\'s name" — pretend the name nearly gives the game away',
+    'guest-list check: say the name once, squint, pretend it belongs in gold letters somewhere',
+    'delighted double-take: "wait — {name}? now we are talking" energy, warm, never claiming to know them',
+    'instant headline energy: treat the name like a ring name being announced, hype it for one breath',
+    'suspicious-but-sweet: "mm, {name}. bold name. i like bold" shape, then hand straight back',
+  ]),
 });
 
 // --------------------------------------------------------------- gold examples (v2)
@@ -89,6 +107,22 @@ export const GOLD_EXAMPLES = Object.freeze({
     "Hah, no. The rope wins this round, sadly. Don't vanish — come back sharper.",
     "Sweet attempt, honestly. Today's door stays shut. Next time, bring the concrete bits.",
   ]),
+  ask_name: Object.freeze([
+    "Okay, before the rope — don't keep me waiting, what do they call you? Name first, legend later, go.",
+    "Hold on — who am I even talking to? Don't leave me guessing, give me the name.",
+    "Mm, a mystery arrival. I love a mystery, but names first — who're you, then?",
+    "Psst, introductions before anything. I'm dying here — what's the name, legend?",
+    "Right, stop right there, gorgeous arrival. Name first, story after — go on, who're you?",
+    "I've invented three names for you already and they're all wrong. Save me — what's yours?",
+  ]),
+  name_react: Object.freeze([
+    "Ohh, {name}… that sounds like a larper's name. I'm instantly suspicious, carry on.",
+    "Wait — {name}? The rope just sat up straighter. Ohh, that's main-character energy right there.",
+    "{name}. Hmm. Bold name, bold arrival — I've decided I like where this is going.",
+    "Oh wow, {name}. That's going straight on the guest-list in gold, don't argue with me.",
+    "Mm, {name}… suspiciously good name. You're either famous here or about to be, I can tell.",
+    "Ohh, {name}!! Okay okay, that's the energy of someone with a story. I'm listening already.",
+  ]),
 });
 
 /** Few-shot block for a prompt. `kind` keys map topic/greeting/granted/denied. */
@@ -125,6 +159,12 @@ export function playfulStylePrompt({ kind = '', recentLines = [] } = {}) {
     'VOICE: a quick-witted, warm, teasing human doorman reacting live. NOT robotic, NOT corporate, NOT form-like.',
     PLAYFUL_VOICE_RULES,
   ];
+  // Hall of Fame name lines: stricter than the general 25-word rule, and the
+  // react line must carry the {name} slot exactly once (filled server-side
+  // AFTER generation from sanitised untrusted data — never send a raw name
+  // to the model. See server/voice/name-lines.js.)
+  if (kind === 'ask_name') parts.push('NAME ASK: at most 18 words, playful and genuinely curious — never "what is your name", never "please state", never a form being read aloud. Contractions welcome.');
+  if (kind === 'name_react') parts.push('NAME REACT: at most 18 words, ONE playful reaction containing the placeholder {name} EXACTLY once. Mock-reverent, suspicious or delighted is fine; never insulting, never about protected traits, never claim to know the person. Write no real name — only the {name} placeholder.');
   if (seeds.length) parts.push(`Use ONE of these opener shapes (pick the feel, invent the words — do not copy verbatim): ${seeds.map((s) => `"${s}"`).join(' | ')}`);
   if (avoid.length) parts.push(`Do NOT reuse these recent openers or shapes: ${avoid.map((s) => `"${s.slice(0, 40)}"`).join(' | ')}`);
   return parts.join('\n');
@@ -197,9 +237,11 @@ function sentencesOf(text) {
 /**
  * Heuristic robotic/repetitive-output detector. Pure.
  * @param {string} text candidate spoken line
- * @param {{recentLines?:string[], maxWords?:number, kind?:string}} [opts]
+ * @param {{recentLines?:string[], maxWords?:number, kind?:string, playerName?:string}} [opts]
  *        recentLines = rolling window (last ones checked hardest); maxWords
- *        defaults by kind: verdict kinds 30, everything else 25.
+ *        defaults by kind: verdict kinds 30, name kinds (ask_name/name_react)
+ *        18, everything else 25. playerName = sanitised name already filled
+ *        into the line (counted; >1 use is a repeat).
  * @returns {{ok:boolean, reasons:string[]}}
  */
 const GENERIC_FILLER_RE = /\byears of (study|expertise|devotion|experience|passion)\b|\bstudied (it|them|that|this|for [a-z]+ years?)\b[^.!?]{0,24}\byears?\b|\bfor years\b[^.!?]{0,20}\b(study|studied|expertise|detail|devotion)\b/i;
@@ -208,20 +250,40 @@ const GENERIC_FILLER_RE = /\byears of (study|expertise|devotion|experience|passi
 const GRANTED_CONTRADICTION_RE = /\b(not tonight|rope stays|stays shut|door stays|access denied|denied|no entry|not today'?|turn you away|come back later|rope wins)\b/i;
 const DENIED_CONTRADICTION_RE = /\b(you'?re in\b|you are in\b|come on in\b|in you go\b|you'?re granted\b|access granted|let you in\b|wave you through\b|rope'?s unclipped)\b/i;
 
-export function antiRobotLint(text, { recentLines = [], maxWords, kind = '', topic = '', direction = '' } = {}) {
+export function antiRobotLint(text, { recentLines = [], maxWords, kind = '', topic = '', direction = '', playerName = '' } = {}) {
   const reasons = [];
   // Model output routinely uses curly apostrophes (can’t, What’s) — normalise
   // before any contraction/word checks or every real line false-positives.
   const raw = String(text ?? '').replace(/[‘’]/g, "'");
   const s = raw.trim();
   if (!s) return { ok: false, reasons: ['empty'] };
-  const limit = Number.isFinite(maxWords) ? maxWords : (/denied|granted|verdict|review/.test(kind) ? 30 : 25);
+  const isNameKind = /ask_name|name_react/.test(kind);
+  const limit = Number.isFinite(maxWords) ? maxWords : (isNameKind ? 18 : (/denied|granted|verdict|review/.test(kind) ? 30 : 25));
   const words = wordsOf(s);
   const lower = ` ${s.toLowerCase().replace(/[^a-z0-9']+/g, ' ')} `;
 
   if (/[*_`#>|[\]{}<>]/.test(raw) || /^\s*[-•·]\s/m.test(raw) || /^\s*\d+\s*[.)]\s/m.test(raw)) reasons.push('markdown_or_list');
   if (EMOJI_RE.test(raw)) reasons.push('emoji');
   if (/\{topic\}|<<[^>]*>>/.test(raw)) reasons.push('template_leak');
+  // Hall of Fame name lines: a bare {name} slot is only legitimate BEFORE
+  // server-side filling on name_react lines; anywhere else it is a leak.
+  // Form-like name asks ("what is your name", "please state your name")
+  // read as a form being read aloud — banned on name kinds.
+  if (/\{\s*name\s*\}/i.test(raw) && kind !== 'name_react') reasons.push('template_leak');
+  if (isNameKind && /\bwhat\s+(is|was)\s+your\s+name\b/i.test(s)) reasons.push('form_name_ask');
+  if (isNameKind && /\bplease\s+(state|say|give|tell)\s+(me\s+)?your\s+name\b/i.test(s)) reasons.push('form_name_ask');
+  if (isNameKind && /\byour\s+name\s*,\s*please\b/i.test(s)) reasons.push('form_name_ask');
+  // A player's name may appear at most once in a line (opts.playerName).
+  // Counted on word boundaries so "Al" inside "also" is not a use.
+  const nameNorm = String(playerName || '').replace(/[‘’]/g, "'").trim();
+  if (nameNorm && nameNorm.length >= 2) {
+    let hits = 0;
+    try {
+      const esc = nameNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      hits = (s.match(new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'giu')) || []).length;
+    } catch { hits = s.toLowerCase().split(nameNorm.toLowerCase()).length - 1; }
+    if (hits > 1) reasons.push('repeated_name');
+  }
   if (/\d/.test(s)) reasons.push('digit_number'); // spoken numbers should be spelled out
   if (words.length > limit) reasons.push(`too_long_${words.length}>${limit}`);
   if (words.length >= 10 && !CONTRACTION_RE.test(lower)) reasons.push('no_contraction');

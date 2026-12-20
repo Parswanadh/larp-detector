@@ -30,7 +30,9 @@
       "A slow blink. That's applause, in diva currency.",
       "She's adjusting an invisible spotlight. There's no spotlight. Don't ask.",
       "Mm. The rope just leaned in. Encouraging, honestly."
-    ]
+    ],
+    "ask_name": "Darling, stop — I'm announcing nobody until I know. Who're you, and make it fabulous?",
+    "name_react": "Ohh, {name}… darling, that name has star billing all over it. I'm calling it, encore energy."
   },
   "templates": {
     "granted_strong": [

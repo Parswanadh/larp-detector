@@ -30,7 +30,9 @@
       "One needle clicked twice. In hallway law, that's a nod.",
       "She's humming. Off-key, deliberately. The biscuits stay unbaked, for now.",
       "Eyebrows up over the glasses. Nana's version of leaning in."
-    ]
+    ],
+    "ask_name": "Right then, love — before the kettle, before the topic: who're you, then? Name's first.",
+    "name_react": "Mm, {name}… that's a good, solid name, love. Nana's putting it on the good list."
   },
   "templates": {
     "granted_strong": [

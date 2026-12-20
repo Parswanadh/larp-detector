@@ -31,7 +31,9 @@
       "A gold sticky flutters. Ivy smooths it down with enormous ceremony.",
       "The head bouncer walks past. Ivy becomes extremely interested in the floor.",
       "She's nodding so hard the pink sticky nearly took off. Good sign?"
-    ]
+    ],
+    "ask_name": "Hold on, hold on — clipboard's ready but the name box is empty! Who're you, then?",
+    "name_react": "Ohh, {name}… gold sticky, immediately. That name's going in the good column, don't argue."
   },
   "templates": {
     "granted_strong": [
