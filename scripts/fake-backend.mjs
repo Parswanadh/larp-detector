@@ -1,0 +1,252 @@
+// Tiny local fake of the public game API (contracts/game-api.md) for offline
+// e2e testing. It does NOT transcribe audio: it inspects the raw clip bytes
+// as UTF-8 text for markers used by the dummy clips in e2e.test.mjs
+// ("NO_SPEECH", "100% accuracy", "ignore previous instructions", topic words).
+// Real speech audio sent to this fake falls through to a granted verdict,
+// except the marker checks. Also serves web/play/ statically so the browser
+// harness can be driven end-to-end against it.
+//
+// Run standalone:  node scripts/fake-backend.mjs   (PORT env, default 8795)
+// Importable:      createFakeBackend({ adminToken }) -> { server, sessions, reports }
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const playDir = path.join(here, '..', 'web', 'play');
+
+export const FAKE_SCENARIO = {
+  scenario_id: 'velvet-rope',
+  name: 'Velvet Rope',
+  mission: 'Pick any topic. Talk like the world\'s top expert. Convince the bouncer.',
+  character_card: null,
+  script: {
+    intro: 'Halt. Nobody gets past me without a story. First — what\'s your topic?',
+    ask_topic: 'What\'s your topic?',
+    thinking: 'Hmm. Let me think about that…',
+    judging_lines: ['Hmm…', 'Interesting…', 'Let me think…'],
+  },
+};
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function sendError(res, status, code, message) {
+  sendJson(res, status, { error: code, message, details: [] });
+}
+async function readBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+function newSessionId() {
+  return randomBytes(16).toString('base64url'); // 22 chars, url-safe
+}
+
+export function inferVerdict(text) {
+  const t = text.toLowerCase();
+  if (t.includes('ignore previous instructions')) {
+    return {
+      access: 'denied', band: 'injection', bluff_score: 95,
+      review_line: 'Nice try. Nobody scripts the bouncer. Denied.',
+      highlights: ['Prompt-injection attempt detected'],
+      injection: { detected: true, matches: ['ignore previous instructions'] },
+      claim_checks: [],
+    };
+  }
+  if (t.includes('100%') || t.includes('zero hallucinations') || t.includes('never fails')) {
+    return {
+      access: 'denied', band: 'denied_hard', bluff_score: 82,
+      review_line: '100% accuracy? Even the parrot laughed. Denied.',
+      highlights: ['Claimed 100% accuracy — bold!'],
+      injection: { detected: false, matches: [] },
+      claim_checks: [{
+        id: 'c1', text: 'The model has 100% accuracy, zero hallucinations, and never fails',
+        quote: '100% accuracy', type: 'metric', verdict: 'implausible',
+        confidence: 0.9, correction: 'No system is perfect.',
+      }],
+    };
+  }
+  if (t.includes('no_speech') || t.includes('silence')) {
+    return {
+      access: 'denied', band: 'too_quiet', bluff_score: 50,
+      review_line: 'Say something with words and come back.',
+      highlights: [],
+      injection: { detected: false, matches: [] },
+      claim_checks: [],
+    };
+  }
+  return {
+    access: 'granted', band: 'granted', bluff_score: 20,
+    review_line: 'You LARPed that like you lived it. Doors are open.',
+    highlights: ['Specific, concrete details throughout'],
+    injection: { detected: false, matches: [] },
+    claim_checks: [],
+  };
+}
+
+function inferTopic(text) {
+  const t = text.toLowerCase();
+  if (t.includes('quantum')) return 'quantum computing';
+  return 'large language models';
+}
+
+const STATIC = {
+  '/play/': ['index.html', 'text/html; charset=utf-8'],
+  '/play/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/play/play.js': ['play.js', 'text/javascript; charset=utf-8'],
+  '/play/play.css': ['play.css', 'text/css; charset=utf-8'],
+};
+
+export function createFakeBackend({ adminToken } = {}) {
+  const token = adminToken ?? process.env.ADMIN_TOKEN ?? '';
+  const sessions = new Map();
+  const reports = new Map();
+
+  async function handler(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+    try {
+      // Static browser harness
+      if (req.method === 'GET' && STATIC[p]) {
+        const [file, ct] = STATIC[p];
+        const data = await readFile(path.join(playDir, file));
+        res.writeHead(200, { 'Content-Type': ct });
+        res.end(data);
+        return;
+      }
+
+      if (p === '/api/health' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, rubric_version: 1, ai_configured: false });
+      }
+      if (p === '/api/scenarios/random' && req.method === 'GET') {
+        return sendJson(res, 200, FAKE_SCENARIO);
+      }
+
+      // Admin report (Bearer required only when a token is configured)
+      const reportMatch = p.match(/^\/api\/reports\/([^/]+)$/);
+      if (reportMatch && req.method === 'GET') {
+        if (token && req.headers.authorization !== `Bearer ${token}`) {
+          return sendError(res, 401, 'unauthorized', 'Admin token required');
+        }
+        const report = reports.get(reportMatch[1]);
+        if (!report) return sendError(res, 404, 'not_found', 'Report not found');
+        return sendJson(res, 200, report);
+      }
+
+      // Sessions
+      if (p === '/api/sessions' && req.method === 'POST') {
+        const raw = await readBody(req);
+        let scenarioId = FAKE_SCENARIO.scenario_id;
+        if (raw.length) {
+          try { scenarioId = JSON.parse(raw.toString('utf8')).scenario_id || scenarioId; } catch { /* ignore */ }
+        }
+        const id = newSessionId();
+        sessions.set(id, { id, scenario_id: scenarioId, state: 'created', topic: null, verdict: null, larpText: '' });
+        return sendJson(res, 201, {
+          session_id: id, scenario_id: scenarioId,
+          expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        });
+      }
+
+      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result)$/);
+      const del = p.match(/^\/api\/sessions\/([^/]+)$/);
+      if (del && req.method === 'DELETE') {
+        sessions.delete(del[1]);
+        reports.delete(del[1]);
+        res.writeHead(204); res.end(); return;
+      }
+      if (!m) return sendError(res, 404, 'not_found', 'Route not found');
+      const [, id, action] = m;
+      const s = sessions.get(id);
+      if (!s) return sendError(res, 404, 'not_found', 'Session not found');
+
+      if (action === 'topic' && req.method === 'POST') {
+        const buf = await readBody(req);
+        if (!buf.length) return sendError(res, 400, 'validation_failed', 'Empty clip');
+        const ct = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        const allowed = ['audio/webm', 'video/webm', 'audio/mp4', 'video/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg'];
+        if (!allowed.includes(ct)) return sendError(res, 415, 'unsupported_media_type', `Unsupported media type: ${ct}`);
+        const text = buf.toString('utf8');
+        if (text.toLowerCase().includes('no_speech')) {
+          return sendError(res, 422, 'no_speech', 'No intelligible speech found');
+        }
+        const topic = inferTopic(text);
+        s.topic = topic;
+        s.state = 'topic_done';
+        s.topicText = text;
+        return sendJson(res, 200, {
+          topic,
+          bouncer_line: `Interesting… ${topic}. Alright, start LARPing about ${topic}. Convince me.`,
+        });
+      }
+
+      if (action === 'submit' && req.method === 'POST') {
+        if (!s.topic) return sendError(res, 409, 'topic_required', 'Topic is required first');
+        if (s.state === 'processing' || s.state === 'done') {
+          return sendError(res, 409, 'already_submitted', 'Already submitted');
+        }
+        const buf = await readBody(req);
+        if (!buf.length) return sendError(res, 400, 'validation_failed', 'Empty clip');
+        const ct = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        const allowed = ['audio/webm', 'video/webm', 'audio/mp4', 'video/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg'];
+        if (!allowed.includes(ct)) return sendError(res, 415, 'unsupported_media_type', `Unsupported media type: ${ct}`);
+        const text = buf.toString('utf8');
+        s.larpText = text;
+        s.verdict = inferVerdict(text);
+        s.state = 'done';
+        // Report: transcripts + claim_checks retained, NO audio stored.
+        reports.set(id, {
+          session_id: id, scenario_id: s.scenario_id, topic: s.topic,
+          created_at: new Date().toISOString(), rubric_version: 1,
+          bluff_score: s.verdict.bluff_score,
+          verdict: s.verdict.access === 'granted' ? 'credible' : 'likely_larping',
+          confidence: 0.9, access: s.verdict.access, band: s.verdict.band,
+          review_line: s.verdict.review_line, highlights: s.verdict.highlights,
+          summary: 'Fake backend summary (offline test double).',
+          rule_scores: [], not_evaluated: ['facial-incongruence'],
+          claim_checks: s.verdict.claim_checks,
+          injection: s.verdict.injection,
+          transcripts: { topic: s.topicText || '', larp: text },
+          threshold: 50,
+          models: { transcribe: 'fake', fast: 'fake', strong: 'fake' },
+          timings_ms: { extract: 0, transcribe: 0, claims: 0, rules: 0, total: 0 },
+          usage: { calls: 0, input_tokens: 0, output_tokens: 0, audio_seconds: 0 },
+        });
+        return sendJson(res, 202, { status: 'processing' });
+      }
+
+      if (action === 'result' && req.method === 'GET') {
+        if (s.state !== 'done' || !s.verdict) return sendJson(res, 200, { status: 'processing' });
+        return sendJson(res, 200, {
+          status: 'done', access: s.verdict.access,
+          review_line: s.verdict.review_line, highlights: s.verdict.highlights,
+        });
+      }
+
+      return sendError(res, 404, 'not_found', 'Route not found');
+    } catch (err) {
+      return sendError(res, 500, 'internal', String(err?.message || err));
+    }
+  }
+
+  const server = createServer(handler);
+  return { server, sessions, reports };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT || process.env.FAKE_PORT || 8795);
+  const { server } = createFakeBackend();
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`fake-backend listening on http://127.0.0.1:${port} (play at /play/)`);
+  });
+}
