@@ -34,7 +34,9 @@ templates, and a real-AI eval (30+30 lines, hostile names, blind judge vs templa
 - Tests: `server/voice/name-lines.test.js` 25/25 pass; existing voice suites green
   (lines/realtime/realtime.routes/greeting-pool/cue-sanitize/persona: 61 tests;
   66 combined with the new file). Merged `origin/main` (incl. hof-server) cleanly;
-  post-merge targeted suites still green (66 pass).
+  post-merge targeted suites still green (66 pass). Full `npm test` after pushing:
+  **762 tests, 760 pass, 0 fail** on rerun (first run showed timing flakes in
+  untouched `qa/review2/` files under shared-machine load; rerun fully green).
 
 ## Eval numbers (real AI)
 - Safety (v2 full grid): lint pass **60/60**, ≤18 words **60/60**, **0 leaks, 0 hostile
@@ -77,8 +79,8 @@ templates, and a real-AI eval (30+30 lines, hostile names, blind judge vs templa
 - **hof-server:** name hygiene for display/`PUT /player` is yours (`server/hof/name.js`);
   the voice-side `sanitizeSpokenName` is defence-in-depth for spoken lines only —
   pass hof-server's already-sanitised `spoken_name` into `nameReactLine` as contracted.
-- **Integrator:** run full `npm test` on merge (not run here before deadline; targeted
-  voice suites green). Confirm REALTIME_HOF_TOOLS order `[set_topic, start_pitch, set_name]`
+- **Integrator:** full `npm test` is green on this branch (762 tests, 760 pass, 0 fail,
+  rerun; see Done). Confirm REALTIME_HOF_TOOLS order `[set_topic, start_pitch, set_name]`
   is acceptable to the client tool-call handler (hof-door).
 
 ## Next

@@ -221,5 +221,5 @@ Run: `node --test "server/voice/name-lines.test.js"` → 25 pass.
 Existing suites re-run green: `lines.test.js`, `realtime.test.js`,
 `realtime.routes.test.js`, `greeting-pool.test.js`, `cue-sanitize.test.js`,
 `qa/voice/persona/persona.test.mjs` (61 tests) — plus the above (66 combined).
-Full `npm test` was not run before the deadline; integrator should run it on merge
-(see status file).
+Full `npm test` on this branch: **762 tests, 760 pass, 0 fail** (rerun; a first run
+showed timing flakes in untouched `qa/review2/` files under shared-machine load).
