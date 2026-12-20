@@ -70,3 +70,7 @@ eval/**, qa/latency/judge/**, docs/JUDGE-SPEED.md, this file. Deadline 18:50.
   (agreement ≥0.92−1 clip, AUC ≥0.958−0.08) once spend limit is raised.
 - If hedge fires often in production timings, tune `RULES_HEDGE_MS` from
   reported `timings_ms.rules` distribution.
+
+## Final (18:14)
+- `npm test`: 559 tests, 556 pass, 0 fail, 3 todo.
+- PR: https://github.com/Parswanadh/larp-detector/pull/54 (base main, not merged).
