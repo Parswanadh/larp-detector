@@ -12,12 +12,15 @@
     "dev:mock": "node admin/dev-mock.mjs",
     "mock:game": "node mock/game-mock.mjs",
     "e2e": "node --env-file-if-exists=.env scripts/e2e.mjs",
-    "test": "node --test \"test/**/*.test.js\" \"server/**/*.test.js\" \"admin/*.test.mjs\" \"mock/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"ops/*.test.mjs\" \"contracts/*.test.mjs\"",
+    "test": "node --test \"test/**/*.test.js\" \"server/**/*.test.js\" \"admin/*.test.mjs\" \"mock/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"ops/*.test.mjs\" \"contracts/*.test.mjs\" \"eval/*.test.mjs\"",
     "ops:check": "node ops/check-env.mjs",
     "ops:check:mock": "node ops/check-env.mjs --allow-missing-openai",
     "ops:start": "bash ops/start.sh",
     "ops:stop": "bash ops/stop.sh",
     "ops:tunnel": "bash ops/tunnel-quick.sh",
-    "ops:loadtest": "node ops/loadtest.mjs"
+    "ops:loadtest": "node ops/loadtest.mjs",
+    "eval:fetch": "node eval/fetch.mjs",
+    "eval:run": "node --env-file-if-exists=.env eval/run.mjs",
+    "eval:report": "node eval/report.mjs"
   }
 }
