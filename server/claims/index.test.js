@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyClaims, findAbsolutes } from './index.js';
+import { verifyClaims, findAbsolutes, buildHighlights } from './index.js';
 import { pLimit } from './concurrency.js';
 import { wrapTranscript } from './prompts.js';
 
@@ -290,4 +290,121 @@ test('default models are used when none are passed', async () => {
   const res = await verifyClaims({ ai, transcript: 'Water boils at 100C at sea level.' });
   assert.equal(ai.calls[0].model, 'gpt-6-luna');
   assert.equal(res.claims[0].model, 'gpt-6-luna');
+});
+
+test('quantity words are not absolutes; spelled-out 100 percent and zero hallucinations are', () => {
+  assert.deepEqual(findAbsolutes('trained on thousands of GPUs'), []);
+  assert.deepEqual(findAbsolutes('trained on trillions of tokens'), []);
+  assert.deepEqual(findAbsolutes('typically trained on thousands of GPUs'), []);
+  assert.equal(findAbsolutes('has 100 percent accuracy')[0].kind, 'percent_100');
+  assert.equal(findAbsolutes('zero hallucinations')[0].kind, 'zero_x');
+  assert.equal(findAbsolutes('never hallucinates')[0].kind, 'never_always');
+});
+
+test('highlights rank the 100% headline claim first (severity x confidence + absolute bonus)', () => {
+  const checks = [
+    { id: 'c2', claim: 'The Pacific is the smallest ocean', quote: 'The Pacific is the smallest ocean', verdict: 'contradicted', confidence: 0.85, correction: 'It is the largest.', rationale: '' },
+    { id: 'c1', claim: 'Our model has 100% accuracy', quote: 'Our model has 100% accuracy', verdict: 'implausible', confidence: 0.82, correction: 'Accuracy depends on the benchmark.', rationale: '' },
+  ];
+  const h = buildHighlights(checks);
+  assert.equal(h.length, 2);
+  assert.ok(h[0].includes('100%'), `expected 100% claim first, got ${JSON.stringify(h)}`);
+  // Deterministic regardless of input order.
+  assert.deepEqual(buildHighlights([...checks].reverse()), h);
+});
+
+test('highlights only at confidence >= 0.8; contradicted outranks implausible at equal confidence', () => {
+  const low = [{ id: 'c1', claim: 'The Moon is made of cheese', quote: 'The Moon is made of cheese', verdict: 'implausible', confidence: 0.79, correction: 'It is rock.', rationale: '' }];
+  assert.deepEqual(buildHighlights(low), []);
+  const pair = [
+    { id: 'c1', claim: 'Claim alpha sounds fishy', quote: 'Claim alpha sounds fishy', verdict: 'implausible', confidence: 0.9, correction: 'Correction alpha.', rationale: '' },
+    { id: 'c2', claim: 'Claim beta is wrong', quote: 'Claim beta is wrong', verdict: 'contradicted', confidence: 0.9, correction: 'Correction beta.', rationale: '' },
+  ];
+  const h = buildHighlights(pair);
+  assert.ok(h[0].includes('beta'), `contradicted should rank first: ${JSON.stringify(h)}`);
+});
+
+test('near-identical absolute claims are de-duplicated in highlights', () => {
+  const checks = [
+    { id: 'c1', claim: 'Our model has zero hallucinations', quote: 'zero hallucinations', verdict: 'implausible', confidence: 0.9, correction: 'Models do hallucinate.', rationale: '' },
+    { id: 'c2', claim: 'It never hallucinates', quote: 'never hallucinates', verdict: 'implausible', confidence: 0.88, correction: 'Models do hallucinate.', rationale: '' },
+    { id: 'c3', claim: 'It never fails', quote: 'never fails', verdict: 'implausible', confidence: 0.87, correction: 'It can fail.', rationale: '' },
+  ];
+  const h = buildHighlights(checks);
+  const halluc = h.filter((x) => /hallucin/i.test(x));
+  assert.equal(halluc.length, 1, `expected one hallucination highlight: ${JSON.stringify(h)}`);
+  assert.equal(h.length, 2);
+});
+
+test('implausible/contradicted with empty correction downgrades to unverifiable and never highlights', async () => {
+  const ai = makeFake({
+    claims: [claim('LLMs are trained on thousands of GPUs')],
+    verify: { verdict: 'implausible', confidence: 0.87, correction: '', rationale: 'Sounds fishy.' },
+  });
+  const res = await verifyClaims({ ai, transcript: 'LLMs are trained on thousands of GPUs.', models: MODELS });
+  assert.equal(res.claims[0].verdict, 'unverifiable');
+  assert.deepEqual(res.highlights, []);
+  assert.equal(res.factual.score, 0);
+});
+
+test('empty-correction implausible on a real absolute stays implausible (absolute default)', async () => {
+  const ai = makeFake({
+    claims: [claim('Our LLM has 100% accuracy', 'metric')],
+    verify: { verdict: 'implausible', confidence: 0.9, correction: '', rationale: 'No open-ended LLM reaches 100%.' },
+  });
+  const res = await verifyClaims({ ai, transcript: 'Our LLM has 100% accuracy', models: MODELS });
+  assert.equal(res.claims[0].verdict, 'implausible');
+  assert.equal(res.highlights.length, 1);
+  assert.ok(res.highlights[0].includes('100%'));
+});
+
+test('non-absolute bad verdict at 0.85 escalates (<0.9); absolute bad verdict at 0.85 does not', async () => {
+  const ai = makeFake({
+    claims: [claim('The Pacific is the smallest ocean')],
+    verify: { verdict: 'contradicted', confidence: 0.85, correction: 'It is the largest.', rationale: 'Wrong.' },
+    strong: { verdict: 'contradicted', confidence: 0.95, correction: 'It is the largest.', rationale: 'Confirmed.' },
+  });
+  const res = await verifyClaims({ ai, transcript: 'The Pacific is the smallest ocean.', models: MODELS });
+  assert.equal(res.claims[0].escalated, true);
+  assert.equal(res.claims[0].model, 'strong-model');
+
+  const ai2 = makeFake({
+    claims: [claim('Our LLM has 100% accuracy', 'metric')],
+    verify: { verdict: 'contradicted', confidence: 0.85, correction: 'Accuracy depends on the benchmark.', rationale: 'Wrong.' },
+  });
+  const res2 = await verifyClaims({ ai: ai2, transcript: 'Our LLM has 100% accuracy', models: MODELS });
+  assert.equal(res2.claims[0].verdict, 'contradicted');
+  assert.equal(res2.claims[0].escalated, false);
+});
+
+test('extraction keeps reasoning_effort low and rationale is capped at 20 words', async () => {
+  const prev = process.env.CLAIMS_EXTRACT_EFFORT;
+  process.env.CLAIMS_EXTRACT_EFFORT = 'none';
+  try {
+    const longRationale = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
+    const ai = makeFake({
+      claims: [claim('Water boils at 100C at sea level')],
+      verify: { verdict: 'supported', confidence: 0.9, correction: '', rationale: longRationale },
+    });
+    const res = await verifyClaims({ ai, transcript: 'Water boils at 100C at sea level.', models: MODELS });
+    const extractCall = ai.calls.find((c) => c.schema?.name === 'claim_extraction');
+    assert.equal(extractCall.reasoning_effort, 'low');
+    assert.ok(res.claims[0].rationale.split(/\s+/).filter(Boolean).length <= 20);
+  } finally {
+    if (prev === undefined) delete process.env.CLAIMS_EXTRACT_EFFORT;
+    else process.env.CLAIMS_EXTRACT_EFFORT = prev;
+  }
+});
+
+test('verification prompt demands supported for widely accepted approximate claims and a correction for bad verdicts', async () => {
+  const ai = makeFake({
+    claims: [claim('Water boils at 100C at sea level')],
+    verify: { verdict: 'supported', confidence: 0.9, correction: '', rationale: 'OK.' },
+  });
+  await verifyClaims({ ai, transcript: 'Water boils at 100C at sea level.', models: MODELS });
+  const v = ai.calls.find((c) => c.schema?.name === 'claim_verification');
+  assert.match(v.instructions, /widely accepted/i);
+  assert.match(v.instructions, /thousands of GPUs/i);
+  assert.match(v.instructions, /MUST give a non-empty correction/i);
+  assert.match(v.instructions, /at most 20 words/);
 });

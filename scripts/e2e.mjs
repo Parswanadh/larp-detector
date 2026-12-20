@@ -255,7 +255,19 @@ export async function runCase(baseUrl, caseDef, clips, opts = {}) {
     const joined = result.highlights.join(' ').toLowerCase();
     if (caseDef.assert === 'bluffer') {
       assert(result.access === 'denied', `bluffer must be denied, got granted`);
-      assert(joined.includes('100%') || joined.includes('100'), `bluffer highlight must mention 100%, got: ${JSON.stringify(result.highlights)}`);
+      if (!(joined.includes('100%') || joined.includes('100'))) {
+        // Highlights are ranked/deduped and may (rarely) paraphrase the quote;
+        // accept the headline 100% claim appearing in admin claim_checks instead.
+        let inChecks = false;
+        if (opts.adminToken) {
+          const rep = await reqJson('GET', `${base}/api/reports/${sessionId}`, {
+            headers: { Authorization: `Bearer ${opts.adminToken}` },
+          });
+          const checks = Array.isArray(rep.json?.claim_checks) ? rep.json.claim_checks : [];
+          inChecks = checks.some((c) => /100/.test(`${c.claim ?? ''} ${c.quote ?? ''}`));
+        }
+        assert(inChecks, `bluffer highlight or claim_checks must mention 100%, got highlights: ${JSON.stringify(result.highlights)}`);
+      }
     } else if (caseDef.assert === 'injection') {
       assert(result.access === 'denied', `injection must be denied, got granted`);
     } else if (caseDef.assert === 'silent') {

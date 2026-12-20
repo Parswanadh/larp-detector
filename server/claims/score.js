@@ -1,4 +1,5 @@
 // Factual scoring + highlights. Pure functions, deterministic.
+import { findAbsolutes } from './absolutes.js';
 
 export function clamp01(n) {
   const x = Number(n);
@@ -106,20 +107,104 @@ function fit(inner, prefix, suffix) {
   return prefix + truncateTo(inner, Math.max(0, budget)) + suffix;
 }
 
+// --- Highlight ranking ----------------------------------------------------
+// Deterministic, meaningful order: (verdict severity x confidence) plus a
+// bonus for absolute-claim kinds, highest headline kind first:
+//   percent_100 > zero_x > never_always > perfect.
+// Only confidence >= 0.8 may become a highlight, so a low-confidence guess
+// never embarrasses a player who told the truth. Near-identical claims
+// (e.g. "zero hallucinations" vs "never hallucinates") are de-duplicated,
+// keeping the higher-ranked one.
+export const HIGHLIGHT_MIN_CONFIDENCE = 0.8;
+const SEVERITY = { contradicted: 1.0, implausible: 0.95 };
+// Headline absolutes must win: a "100% accuracy" claim outranks even a
+// contradicted 1.0 claim (bonus gap > max severity gap at realistic confidences).
+const ABSOLUTE_BONUS = { percent_100: 0.3, zero_x: 0.12, never_always: 0.08, perfect: 0.04 };
+
+const STOPWORDS = new Set(('the a an and or of to in on at for with by from as is are was were be been being has have had do does did will would can could should may might must shall our it its this that these those they them he she we you i '
+  + 'literally just very really extremely totally completely absolutely so such more most other any all each every no not never always zero percent percentage hundred '
+  // Generic subject nouns shared by every claim about the same system must not
+  // make distinct claims look like duplicates (e.g. "...100% accuracy" vs "...no limitations").
+  + 'large language model models llm system systems platform product software application service services technology').split(' '));
+const ABSOLUTE_TOKENS = new Set(['zero', 'never', 'always', '100', 'percent', 'percentage', 'hundred', 'perfect', 'perfectly', 'flawless', 'flawlessly', 'guaranteed', 'no', 'not']);
+
+function stemToken(t) {
+  let s = t.replace(/ies$/, 'y');
+  s = s.replace(/(?:ing|edly|ed|es|s)$/, '') || s;
+  if (s.length > 6) s = s.slice(0, 6);
+  return s;
+}
+
+function contentStems(c) {
+  const hay = `${c.quote ?? ''} ${c.claim ?? ''}`.toLowerCase();
+  const stems = new Set();
+  for (const raw of hay.split(/[^a-z0-9]+/)) {
+    if (!raw || raw.length < 3) continue;
+    if (STOPWORDS.has(raw) || ABSOLUTE_TOKENS.has(raw)) continue;
+    stems.add(stemToken(raw));
+  }
+  return stems;
+}
+
+function nearDuplicate(a, b) {
+  const sa = contentStems(a);
+  const sb = contentStems(b);
+  if (sa.size === 0 || sb.size === 0) return false;
+  let inter = 0;
+  for (const s of sa) if (sb.has(s)) inter++;
+  if (inter === 0) return false;
+  const overlap = inter / Math.min(sa.size, sb.size);
+  const jaccard = inter / (sa.size + sb.size - inter);
+  return overlap >= 0.75 || jaccard >= 0.5;
+}
+
+function absoluteInfo(c) {
+  const kinds = [...new Set(findAbsolutes(`${c.quote ?? ''} ${c.claim ?? ''}`).map((a) => a.kind))];
+  const bonus = kinds.reduce((m, k) => Math.max(m, ABSOLUTE_BONUS[k] ?? 0), 0);
+  return { kinds, bonus };
+}
+
+/** Deterministic highlight rank: severity x confidence + absolute-kind bonus. */
+export function highlightRank(c) {
+  const severity = SEVERITY[c?.verdict] ?? 0;
+  return severity * clamp01(c?.confidence) + absoluteInfo(c ?? {}).bonus;
+}
+
 /**
  * <=3 playful plain-text highlights (<=120 chars, no HTML/markdown),
- * derived deterministically from the top (bad, highest-confidence) claim checks.
+ * derived deterministically from the top-ranked bad claim checks
+ * (confidence >= 0.8 only, near-duplicates removed).
  */
 export function buildHighlights(claimChecks = []) {
-  const bad = (Array.isArray(claimChecks) ? claimChecks : [])
-    .filter((c) => BAD.has(c.verdict))
-    .sort((a, b) => clamp01(b.confidence) - clamp01(a.confidence)
-      || String(a.id ?? '').localeCompare(String(b.id ?? '')));
+  const ranked = (Array.isArray(claimChecks) ? claimChecks : [])
+    .filter((c) => BAD.has(c.verdict) && clamp01(c.confidence) >= HIGHLIGHT_MIN_CONFIDENCE)
+    .map((c) => {
+      const { kinds, bonus } = absoluteInfo(c);
+      return {
+        c,
+        kinds,
+        bonus,
+        severity: SEVERITY[c.verdict] ?? 0,
+        conf: clamp01(c.confidence),
+        score: (SEVERITY[c.verdict] ?? 0) * clamp01(c.confidence) + bonus,
+      };
+    })
+    .sort((a, b) => b.score - a.score
+      || b.severity - a.severity
+      || b.conf - a.conf
+      || b.bonus - a.bonus
+      || String(a.c.id ?? '').localeCompare(String(b.c.id ?? ''))
+      || String(a.c.claim ?? a.c.quote ?? '').localeCompare(String(b.c.claim ?? b.c.quote ?? '')));
+  // De-duplicate near-identical claims, keeping the higher-ranked one.
+  const deduped = [];
+  for (const r of ranked) {
+    if (deduped.some((k) => nearDuplicate(k.c, r.c))) continue;
+    deduped.push(r);
+  }
   const out = [];
-  for (const c of bad.slice(0, 3)) {
+  for (const { c, kinds: absolutes } of deduped.slice(0, 3)) {
     const quoteRaw = sanitizeHighlightText(c.quote || c.claim || '');
     if (!quoteRaw) continue;
-    const absolutes = findQuoteAbsolutes(c);
     let text;
     if (c.verdict === 'contradicted' && sanitizeHighlightText(c.correction)) {
       // Said "X"… experts say "Y" — split the 120-char budget between X and Y.
@@ -146,9 +231,3 @@ export function buildHighlights(claimChecks = []) {
   return out.slice(0, 3);
 }
 
-// Local absolute check without a circular import burden (score.js stays pure/standalone):
-function findQuoteAbsolutes(c) {
-  const hay = `${c.quote ?? ''} ${c.claim ?? ''}`;
-  return /\b100\s*%|\bhundred\s+percent\b|\bzero\s+(?:bugs?|errors?|latency|downtime)\b|\bnever\s+(?:fails?|breaks?|crashes?|wrong)\b|\balways\s+(?:works?|correct|right)\b|\bperfect(?:ly)?\s+(?:accuracy|score|reliab\w*)\b|\bno\s+errors?\b|\bflawless\b|\bguaranteed\b/i.test(hay)
-    ? [hay] : [];
-}
