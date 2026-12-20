@@ -19,6 +19,10 @@ describe('antiRobotLint', () => {
     const r = antiRobotLint("Ohh, we're doing beekeeping today? Go on then — convince me you've got this.");
     assert.equal(r.ok, true, JSON.stringify(r));
   });
+  test('curly-apostrophe contractions count (model output uses ’)', () => {
+    const r = antiRobotLint('Ohh, you’ve brought beekeeping today? Go on then — convince me you can’t be bluffing.');
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
   test('short fragment passes without contraction', () => {
     assert.equal(antiRobotLint('Oh wow. Bold. Go on then.').ok, true);
   });

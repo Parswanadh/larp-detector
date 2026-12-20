@@ -140,7 +140,7 @@ const BANNED_PHRASES = [
 const CONTRACTION_RE = /\b\w+'(t|s|re|ve|ll|d|m)\b/i;
 const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{FE0F}]/u;
 
-function wordsOf(text) { return String(text || '').toLowerCase().match(/[a-z0-9']+/g) || []; }
+function wordsOf(text) { return String(text || '').replace(/[‘’]/g, "'").toLowerCase().match(/[a-z0-9']+/g) || []; }
 function ngrams(words, n) { const out = new Set(); for (let i = 0; i + n <= words.length; i++) out.add(words.slice(i, i + n).join(' ')); return out; }
 function sentencesOf(text) {
   return String(text || '').split(/[.!?]+/).map((s) => s.trim()).filter(Boolean);
@@ -156,7 +156,9 @@ function sentencesOf(text) {
  */
 export function antiRobotLint(text, { recentLines = [], maxWords, kind = '' } = {}) {
   const reasons = [];
-  const raw = String(text ?? '');
+  // Model output routinely uses curly apostrophes (can’t, What’s) — normalise
+  // before any contraction/word checks or every real line false-positives.
+  const raw = String(text ?? '').replace(/[‘’]/g, "'");
   const s = raw.trim();
   if (!s) return { ok: false, reasons: ['empty'] };
   const limit = Number.isFinite(maxWords) ? maxWords : (/denied|granted|verdict|review/.test(kind) ? 30 : 25);

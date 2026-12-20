@@ -175,17 +175,25 @@ async function judgePairs(pairs) {
 
 function mean(xs) { return xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(2) : null; }
 
-// ---- run
-console.log(`eval: ${jobs.length} jobs/side, fast=${MODELS.fast} strong=${MODELS.strong}`);
-const baseLines = await pool(jobs, baseline);
-const recentPlayful = [];
-const playfulLines = [];
-let playfulRetries = 0;
-for (const job of jobs) {
-  let line = await playfulAttempt(job, [], recentPlayful);
-  let lint = antiRobotLint(line || '', { recentLines: recentPlayful, kind: job.kind });
-  if (!lint.ok) { playfulRetries++; const again = await playfulAttempt(job, lint.reasons, recentPlayful); if (again) line = again; }
-  playfulLines.push(line); recentPlayful.push(line || '');
+// ---- run (--judge-only: reuse stored lines, re-lint with current lint,
+// re-judge; used after the apostrophe fix in persona.js)
+const JUDGE_ONLY = args.includes('--judge-only');
+let baseLines, playfulLines, playfulRetries = 0;
+if (JUDGE_ONLY) {
+  const prev = JSON.parse(readFileSync(OUT || join(HERE, 'results.json'), 'utf8'));
+  baseLines = prev.baseline.lines; playfulLines = prev.playful.lines; playfulRetries = prev.playful.retries || 0;
+  console.log('judge-only: reusing stored lines');
+} else {
+  console.log(`eval: ${jobs.length} jobs/side, fast=${MODELS.fast} strong=${MODELS.strong}`);
+  baseLines = await pool(jobs, baseline);
+  const recentPlayful = [];
+  playfulLines = [];
+  for (const job of jobs) {
+    let line = await playfulAttempt(job, [], recentPlayful);
+    let lint = antiRobotLint(line || '', { recentLines: recentPlayful, kind: job.kind });
+    if (!lint.ok) { playfulRetries++; const again = await playfulAttempt(job, lint.reasons, recentPlayful); if (again) line = again; }
+    playfulLines.push(line); recentPlayful.push(line || '');
+  }
 }
 const baseLint = lintSet(baseLines);
 const playLint = lintSet(playfulLines);
@@ -198,12 +206,11 @@ let judged = [];
 try { judged = await judgePairs(pairs); } catch (e) { console.error('judge failed, writing lines without scores:', e?.code || e?.message || 'error'); }
 const agg = (side) => {
   const rows = judged.map((j) => {
-    const playfulIsA = !j.flipped;
-    const mine = side === 'playful' ? (playfulIsA ? j : null) : null;
+    const playfulIsA = Boolean(j.flipped); // flipped=true => A holds the playful line
     return { j, playfulIsA };
   });
   const pick = (key) => rows.map(({ j, playfulIsA }) => {
-    const vA = j[key.replace('A', 'A')], vB = j[key.replace('B', 'B')];
+    const vA = j[key], vB = j[key.replace('A', 'B')];
     if (side === 'playful') return playfulIsA ? vA : vB;
     return playfulIsA ? vB : vA;
   }).filter((v) => v !== undefined && v !== null);
@@ -212,7 +219,7 @@ const agg = (side) => {
 const playfulAgg = agg('playful'), baseAgg = agg('baseline');
 let playfulWins = 0, baselineWins = 0, ties = 0;
 for (const j of judged) {
-  const w = j.flipped ? (j.winner === 'A' ? 'baseline' : j.winner === 'B' ? 'playful' : 'tie') : (j.winner === 'A' ? 'playful' : j.winner === 'B' ? 'baseline' : 'tie');
+  const w = j.flipped ? (j.winner === 'A' ? 'playful' : j.winner === 'B' ? 'baseline' : 'tie') : (j.winner === 'A' ? 'baseline' : j.winner === 'B' ? 'playful' : 'tie');
   if (w === 'playful') playfulWins++; else if (w === 'baseline') baselineWins++; else ties++;
 }
 const result = {
@@ -221,6 +228,8 @@ const result = {
   baseline: { lines: baseLines, lint: { fails: baseLint.fails, rate: baseLint.rate, reasons: baseLint.reasonCounts }, variety: varietyStats(baseLines.filter(Boolean)), judge: baseAgg },
   playful: { lines: playfulLines, lint: { fails: playLint.fails, rate: playLint.rate, reasons: playLint.reasonCounts }, variety: varietyStats(playfulLines.filter(Boolean)), judge: playfulAgg, retries: playfulRetries },
   headToHead: { playfulWins, baselineWins, ties, judged: judged.length },
+  judged,
+  lintNote: 'lint/variety recomputed with the curly-apostrophe fix in persona.js; lines are run-2 final (retry) outputs',
   deltaHuman: playfulAgg.human != null && baseAgg.human != null ? +(playfulAgg.human - baseAgg.human).toFixed(2) : null,
 };
 console.log(JSON.stringify({ baseline: { lint: result.baseline.lint, variety: result.baseline.variety, judge: baseAgg }, playful: { lint: result.playful.lint, variety: result.playful.variety, judge: playfulAgg, retries: playfulRetries }, headToHead: result.headToHead, deltaHuman: result.deltaHuman }, null, 2));

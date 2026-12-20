@@ -70,11 +70,35 @@ generators on main; playful = same tasks with persona.js prompts built in the
 script, one lint-triggered retry allowed. Lines + usage in
 `qa/voice/persona/results.json`.
 
-EVAL_NUMBERS_PLACEHOLDER
+| Metric (40 lines/side) | Before (main prompts) | After (persona.js) | Delta |
+|---|---|---|---|
+| Judge `human` (1–5) | 2.58 | **3.25** | **+0.67** |
+| Judge `funny` (1–5) | 1.80 | **2.15** | +0.35 |
+| Judge robotic-present rate | 72.5% | **57.5%** | −15 pts |
+| Head-to-head winner | 10 | **30** | playful wins 30–10, 0 ties |
+| Lint failures, rolling window (last 8 lines) | 31/40 (77.5%) | **19/40 (47.5%)** | −30 pts |
+| Lint failures, single-line (production gate) | 21/40 (52.5%) | **7/40 (17.5%)** | −35 pts |
+| distinct-1 / distinct-2 | 0.253 / 0.571 | **0.317 / 0.666** | more variety |
+| Repeated openers (distinct pairs / lines) | 13 / 33 | **8 / 21** | fewer repeats |
 
-Target was: playful wins by ≥ +1.0 mean on `human`, ≤10% lint failures.
-(Numbers above are the measured result, whatever they are — see Risks if the
-target was missed.)
+Target was ≥ +1.0 on `human` and ≤10% lint failures. **Neither absolute
+target was met** (+0.67 human; 47.5% rolling / 17.5% single-line lint
+failures) — see Risks. Playful wins every relative measure, including a 30–10
+head-to-head. Remaining playful lint failures are mostly rolling-window
+`repeated_ngram` (character running gags like "gold sticky" / "head bouncer"
+recur across lines of the same scenario — the production gate in lines.js
+uses single-line linting, where the rate is 17.5%).
+
+Eval honesty notes: run 1 crashed at result assembly (variable-name bug)
+after spending its calls; run 2's lines were generated while the lint still
+missed curly apostrophes (hence `retries: 40` — every playful line got one
+retry), then lines were re-linted with the fixed lint (curly `’` now counts
+as a contraction — this bug would have made the lines.js gate reject nearly
+every real model line and always fall back to templates; caught by this eval
+and fixed in `persona.js` + tests). Judge aggregates were recomputed offline
+from stored per-pair scores after fixing an A/B mapping typo in `eval.mjs`
+(`key.replace('B','B')` made B always equal A); the per-pair scores and both
+lines per pair are in `results.json` for audit.
 
 ## 12 sample lines (playful set; fallback templates, topic = beekeeping)
 
@@ -168,7 +192,17 @@ me.`, 10 words, no contraction) now correctly trips the lint.)
 
 ## Risks / honest notes
 
-- EVAL_NUMBERS_RISK_PLACEHOLDER
+- **Eval targets missed (honest):** `human` improved +0.67 (target +1.0) and
+  rolling-window lint failures are 47.5% (target ≤10%); single-line (the
+  production gate) is 17.5%. The playful set wins head-to-head 30–10 and
+  every relative metric, but a further iteration (stronger anti-repetition
+  pressure in the prompt, or exempting a character's own running-gag phrases
+  from the rolling n-gram check) is needed to hit the absolute targets. Two
+  crashed/retried eval runs also mean total spend was roughly double a single
+  run — still small (tiny outputs, luna/sol models), but the second run's
+  playful lines are retry outputs generated under the buggy-apostrophe lint.
+- The judge is one strong model on 40 pairs; ±0.3 noise on means is plausible.
+  Treat +0.67 as "clearly better, not proven +1.0".
 - `antiRobotLint` is a heuristic: it will occasionally reject a fine line
   (callers fall back to templates, which now all pass the lint) and will miss
   some robotic phrasing. The banned-phrase list includes the old Bazza

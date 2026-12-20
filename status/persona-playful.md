@@ -47,7 +47,18 @@ presets. Worktree `/home/parshu/projects/larp-wt/persona-playful`, branch
 - `docs/voice/PLAYFUL.md` written (numbers section filled from the real eval).
 
 ## Before/After numbers (real)
-EVAL_NUMBERS_PLACEHOLDER_STATUS
+40 lines/side, 8 topics × 3 scenarios, `gpt-6-luna` lines, `gpt-6-sol` blind
+judge; full data + per-pair scores in `qa/voice/persona/results.json`.
+- Judge human: baseline **2.58** → playful **3.25** (**+0.67**; target +1.0 missed)
+- Judge funny: 1.80 → **2.15** (+0.35); robotic-present: 72.5% → **57.5%**
+- Head-to-head: playful **30** – baseline 10, ties 0
+- Lint rolling-window failures: 77.5% → **47.5%**; single-line (production
+  gate): 52.5% → **17.5%** (target ≤10% missed)
+- Variety: distinct-1 0.253→0.317, distinct-2 0.571→0.666, repeated openers 13→8
+- Caught by eval (fixed): lint missed curly apostrophes — would have made
+  every real line fail the lines.js gate; eval A/B aggregate typo. Run 1
+  crashed at assembly; run 2 lines are retry outputs under the buggy lint,
+  re-linted with the fix. Details in `docs/voice/PLAYFUL.md`.
 
 ## Decisions (and why)
 - Lint gates fall back to templates instead of retrying in `lines.js`
