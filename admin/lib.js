@@ -322,3 +322,140 @@ export function validateScenario(input) {
   }
   return errors;
 }
+
+/* ---------- Hall of Fame admin (PRD §6/§7) ---------- */
+export const HOF_LIMITS = Object.freeze({
+  min_score: { min: 0, max: 100 },
+  board_size: { min: 10, max: 500 },
+  retention_days: { min: 1, max: 3650 },
+  per_ip_daily_cap: { min: 1, max: 1000 },
+  reason: { max: 200 },
+  blocklist_item: { max: 64 },
+  blocklist_max: 200,
+});
+export const HOF_REASONS = Object.freeze([
+  'Inappropriate name', 'Inappropriate photo', 'Spam / off-topic',
+  'Impersonation / copyright', 'Privacy / takedown request', 'Other',
+]);
+export const HOF_DEFAULT_SETTINGS = Object.freeze({
+  enabled: false, min_score: 65, board_size: 500, photo_review: 'admin',
+  auto_approve_text: true, retention_days: 180, per_ip_daily_cap: 5, name_blocklist: [],
+  // PRD §16 (v1.1 decisions)
+  photos_enabled: true, persist_owner_token: true, contact: '',
+});
+
+/** PRD §4 recommended threshold: max(required + 15, 65). */
+export function recommendedMinScore(required) {
+  const r = Number(required);
+  return Number.isFinite(r) ? Math.max(Math.trunc(r) + 15, 65) : 65;
+}
+function hofInt(errors, input, field, { min, max }) {
+  const v = input[field];
+  if (!Number.isInteger(v) || v < min || v > max) errors.push({ field, message: `must be a whole number ${min}-${max}` });
+}
+/** Validate HoF settings; returns [{field,message}] (server `details` shape). */
+export function validateHofSettings(input) {
+  const errors = [];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [{ field: '', message: 'settings must be an object' }];
+  if (typeof input.enabled !== 'boolean') errors.push({ field: 'enabled', message: 'must be true or false' });
+  hofInt(errors, input, 'min_score', HOF_LIMITS.min_score);
+  hofInt(errors, input, 'board_size', HOF_LIMITS.board_size);
+  if (!['admin', 'auto'].includes(input.photo_review)) errors.push({ field: 'photo_review', message: 'must be admin or auto' });
+  if (typeof input.auto_approve_text !== 'boolean') errors.push({ field: 'auto_approve_text', message: 'must be true or false' });
+  if (typeof input.photos_enabled !== 'boolean') errors.push({ field: 'photos_enabled', message: 'must be true or false' });
+  if (typeof input.persist_owner_token !== 'boolean') errors.push({ field: 'persist_owner_token', message: 'must be true or false' });
+  if (!(input.contact == null || (typeof input.contact === 'string' && input.contact.length <= 120))) {
+    errors.push({ field: 'contact', message: 'must be text of at most 120 characters' });
+  }
+  hofInt(errors, input, 'retention_days', HOF_LIMITS.retention_days);
+  hofInt(errors, input, 'per_ip_daily_cap', HOF_LIMITS.per_ip_daily_cap);
+  const bl = input.name_blocklist;
+  if (!Array.isArray(bl)) errors.push({ field: 'name_blocklist', message: 'must be a list of words' });
+  else if (bl.length > HOF_LIMITS.blocklist_max) errors.push({ field: 'name_blocklist', message: `at most ${HOF_LIMITS.blocklist_max} words` });
+  else if (bl.some((x) => typeof x !== 'string' || !x.trim() || x.trim().length > HOF_LIMITS.blocklist_item.max)) {
+    errors.push({ field: 'name_blocklist', message: `each word must be 1-${HOF_LIMITS.blocklist_item.max} characters` });
+  }
+  return errors;
+}
+/** Combine reason preset + free text; validates length. Returns {reason} or {error}. */
+export function composeHofReason(preset, text) {
+  const p = String(preset || '').trim();
+  const t = String(text || '').trim();
+  const reason = [p, t].filter(Boolean).join(': ');
+  if (reason.length > HOF_LIMITS.reason.max) return { error: `reason must be at most ${HOF_LIMITS.reason.max} characters` };
+  return { reason };
+}
+/** Only same-origin API photo URLs may be used as <img src> (CSP img-src 'self'). */
+export function safeHofPhotoUrl(url) {
+  const u = String(url || '');
+  if (!u.startsWith('/api/') || u.includes('\\') || u.includes('//') || /[\u0000-\u0020]/.test(u)) return null;
+  return u;
+}
+export function hofPhotoUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return safeHofPhotoUrl(entry.photo_url || entry.thumb_url || entry.photo_thumb_url || entry.thumbnail_url);
+}
+export function hofEntryName(e) { return String(e?.display_name ?? e?.name ?? '–'); }
+export function hofScenarioName(e) {
+  const s = e?.scenario;
+  if (s && typeof s === 'object') return String(s.name || s.id || '');
+  return String(e?.scenario_name || e?.scenario_id || s || '');
+}
+export function hofReason(e) {
+  return String(e?.remove_reason ?? e?.reason ?? e?.rejection_reason ?? e?.audit_reason ?? '');
+}
+const HOF_DIRTY_RE = /<|>|https?:\/\/|www\.|\b(admin|moderator|support)\b/i;
+export function isCleanTextEntry(e) {
+  if (!e || hofPhotoUrl(e)) return false;
+  const text = [hofEntryName(e), e.topic || '', e.review_line || ''].join(' ');
+  return !HOF_DIRTY_RE.test(text) && text.length > 0;
+}
+/** "3m ago" / "2h ago" / "5d ago" from an ISO time; null-safe ("–"). */
+export function formatAge(iso, nowMs = Date.now()) {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return '–';
+  const s = Math.max(0, Math.floor((nowMs - t) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
+  const hh = Math.floor(m / 60); if (hh < 24) return `${hh}h ago`;
+  return `${Math.floor(hh / 24)}d ago`;
+}
+/** Parse blocklist import text: lines, commas or semicolons; dedupe case-insensitively, cap length. */
+export function parseBlocklistText(text) {
+  const seen = new Set(); const out = [];
+  for (const raw of String(text || '').split(/[\n,;]+/)) {
+    const w = raw.trim(); if (!w) continue;
+    const key = w.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(w.slice(0, HOF_LIMITS.blocklist_item.max));
+  }
+  return out;
+}
+/** Normalise the several list payload shapes ({entries}|{items}|{data}|array) to {entries,nextCursor,total}. */
+export function normalizeHofList(data) {
+  const arr = Array.isArray(data) ? data
+    : Array.isArray(data?.entries) ? data.entries
+    : Array.isArray(data?.items) ? data.items
+    : Array.isArray(data?.data) ? data.data : [];
+  return {
+    entries: arr,
+    nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
+    total: typeof data?.total === 'number' ? data.total : arr.length,
+  };
+}
+/** HoF counters possibly exposed on /api/health or the pending list; null when absent. */
+export function hofCounters(health, pendingEntries) {
+  const h = health && typeof health === 'object' ? health : {};
+  const nested = h.hof && typeof h.hof === 'object' ? h.hof : {};
+  const pending = h.hof_pending ?? h.pending_queue_depth ?? nested.pending ?? nested.pending_count ?? null;
+  let oldestMs = h.hof_oldest_pending_age_ms ?? h.oldest_pending_age_ms ?? nested.oldest_pending_age_ms ?? null;
+  if (oldestMs == null && Array.isArray(pendingEntries) && pendingEntries.length) {
+    const times = pendingEntries.map((e) => new Date(e.created_at).getTime()).filter(Number.isFinite);
+    if (times.length) oldestMs = Date.now() - Math.min(...times);
+  }
+  const fmtAgeMs = (ms) => { if (ms == null || !Number.isFinite(Number(ms))) return null; return formatAge(new Date(Date.now() - Number(ms)).toISOString()); };
+  return {
+    pending: pending == null ? (Array.isArray(pendingEntries) && pendingEntries.length ? pendingEntries.length : null) : pending,
+    oldestPendingAge: fmtAgeMs(oldestMs),
+  };
+}

@@ -4,6 +4,8 @@ import {
   LIMITS, TEMPLATE_BANDS, computeShares, countTemplates, detailsToMap, diffRule, filterReports, formatMs, formatPercent01, formatScore,
   formatShare, LATENCY_STATUS_LABEL, latencyStatus, budgetForStep, linesToText, maskId, parseLines, requiredFromThreshold,
   scoreFromBluff, slugify, sortLatencySteps, validateField, validateRule, validateScenario, validateThreshold,
+  HOF_DEFAULT_SETTINGS, HOF_LIMITS, composeHofReason, formatAge, hofCounters, hofEntryName, hofPhotoUrl, hofReason,
+  hofScenarioName, isCleanTextEntry, normalizeHofList, parseBlocklistText, recommendedMinScore, validateHofSettings,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -65,6 +67,7 @@ function showLogin(errorMessage) {
 
 function signOut(message) {
   stopLatencyTimer();
+  stopHofTimer();
   tokenStore.clear();
   state.rules = [];
   state.version = null;
@@ -109,6 +112,7 @@ function enterDashboard() {
   $('dashboard').hidden = false;
   $('signout').hidden = false;
   render();
+  probeHofBadge().catch(() => {});
 }
 
 $('login-form').addEventListener('submit', async (ev) => {
@@ -583,9 +587,9 @@ $('add-rule').addEventListener('click', () => openRuleDialog(null));
 $('refresh').addEventListener('click', refresh);
 
 /* ================= Phase 2: tabs, settings, reports, scenarios ================= */
-const TAB_NAMES = ['rules', 'reports', 'scenarios', 'latency', 'settings'];
+const TAB_NAMES = ['rules', 'reports', 'scenarios', 'latency', 'hof', 'settings'];
 let activeTab = 'rules';
-const loaded = { reports: false, scenarios: false, settings: false, latency: false };
+const loaded = { reports: false, scenarios: false, settings: false, latency: false, hof: false };
 function activateTab(name, focus = false) {
   activeTab = name;
   for (const n of TAB_NAMES) {
@@ -600,6 +604,8 @@ function activateTab(name, focus = false) {
   if (name === 'scenarios') loadScenarios().catch((e) => reportError('Could not load scenarios', e));
   if (name === 'latency') { loadLatency(false).catch(() => {}); loadVoiceStatus().catch(() => {}); startLatencyTimer(); }
   else stopLatencyTimer();
+  if (name === 'hof') { activateHofView(hofView, false); loadHofCurrent().catch(() => {}); if (hofSubview === 'settings') loadHofSettings().catch(() => {}); startHofTimer(); }
+  else stopHofTimer();
 }
 for (const n of TAB_NAMES) $(`tab-${n}`).addEventListener('click', () => activateTab(n));
 $('tablist').addEventListener('keydown', (ev) => {
@@ -991,15 +997,590 @@ async function loadVoiceStatus() {
   const box = $('voice-status');
   try {
     const hdata = await api('GET', '/api/health');
-    box.replaceChildren(
+    const hoF = hofCounters(hdata, hofState?.pending);
+    const rows = [
       h('div', {}, h('dt', { text: 'Status' }), h('dd', { text: hdata?.ok ? 'ok' : 'not ok' })),
       h('div', {}, h('dt', { text: 'AI configured' }), h('dd', { text: hdata?.ai_configured ? 'yes' : 'no' })),
       h('div', {}, h('dt', { text: 'Rubric version' }), h('dd', { text: hdata?.rubric_version == null ? '–' : `v${hdata.rubric_version}` })),
-    );
+    ];
+    // HoF counters only when the server actually exposes them (health fields or a loaded queue).
+    if (hoF.pending != null) {
+      rows.push(h('div', {}, h('dt', { text: 'Hall of Fame pending' }), h('dd', { text: String(hoF.pending) })));
+      rows.push(h('div', {}, h('dt', { text: 'Oldest pending age' }), h('dd', { text: hoF.oldestPendingAge || '–' })));
+    }
+    box.replaceChildren(...rows);
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { reportError('Could not load status', e); return; }
     box.replaceChildren(h('div', {}, h('dt', { text: 'Status' }), h('dd', { text: 'unavailable' })));
   }
 }
+
+/* ================= Hall of Fame tab (PRD §6/§7) ================= */
+const HOF_PAGE = 6;
+const HOF_REFRESH_MS = 20000;
+const hofState = {
+  pending: [], approved: [], log: [],
+  pendingTotal: null, approvedTotal: null, logTotal: null,
+  pendingCursor: null, approvedCursor: null, logCursor: null,
+  required: null, settingsLoaded: false,
+};
+let hofSubview = 'pending';
+let hofView = 'pending';
+let hofLogStatus = 'rejected';
+let hofTimer = null;
+let hofSelectedId = null;
+let hofBlocklist = [];
+let hofPhotoTrigger = null;
+let hofHelpTrigger = null;
+
+function stopHofTimer() { if (hofTimer != null) { clearInterval(hofTimer); hofTimer = null; } }
+function startHofTimer() {
+  stopHofTimer();
+  hofTimer = setInterval(() => {
+    if (activeTab !== 'hof' || document.hidden || document.querySelector('dialog[open]')) return;
+    if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+    loadHofCurrent(true).catch(() => {});
+  }, HOF_REFRESH_MS);
+}
+function setHofError(msg) {
+  const p = $('hof-error'); if (!p) return;
+  p.hidden = !msg; p.textContent = msg || '';
+}
+function hofKindIds() { return [['pending', 'pending'], ['approved', 'approved'], ['log', 'log']]; }
+function updateHofSummary() {
+  const pendingCount = hofState.pendingTotal != null ? hofState.pendingTotal : hofState.pending.length;
+  let oldest = '–';
+  const times = hofState.pending.map((e) => new Date(e.created_at).getTime()).filter(Number.isFinite);
+  if (times.length) oldest = formatAge(new Date(Math.min(...times)).toISOString());
+  if ($('hof-pending-count')) $('hof-pending-count').textContent = String(pendingCount);
+  if ($('hof-oldest')) $('hof-oldest').textContent = oldest;
+  if ($('hof-approved-count')) $('hof-approved-count').textContent = String(hofState.approvedTotal != null ? hofState.approvedTotal : hofState.approved.length);
+  for (const id of ['hof-badge', 'hof-subbadge-pending']) {
+    const el = $(id); if (!el) continue;
+    el.hidden = !(pendingCount > 0); el.textContent = String(pendingCount);
+  }
+  const bulk = $('hof-bulk-approve');
+  if (bulk) {
+    const n = hofState.pending.filter(isCleanTextEntry).length;
+    bulk.textContent = `Approve clean text-only (${n})`;
+    bulk.disabled = n === 0;
+  }
+  const demoCount = [...hofState.pending, ...hofState.approved, ...hofState.log].filter((e) => e && e.is_seed).length;
+  if ($('hof-demo-note')) $('hof-demo-note').textContent = demoCount ? `${demoCount} DEMO entr${demoCount === 1 ? 'y' : 'ies'} in the loaded lists.` : 'No DEMO entries in the loaded lists.';
+  if ($('hof-pending-note')) $('hof-pending-note').textContent = hofState.pending.length ? `${hofState.pending.length} loaded` : '';
+}
+async function probeHofBadge() {
+  try {
+    const [pendingData, approvedData] = await Promise.all([
+      api('GET', `/api/admin/hof?status=pending&limit=1`),
+      api('GET', `/api/admin/hof?status=approved&limit=1`).catch(() => null),
+    ]);
+    hofState.pendingTotal = normalizeHofList(pendingData).total;
+    if (approvedData) hofState.approvedTotal = normalizeHofList(approvedData).total;
+    updateHofSummary();
+  } catch { /* HoF flag off / not deployed yet: badge stays hidden, no toast spam on boot */ }
+}
+function hofScoreBar(entry) {
+  const required = entry.required ?? hofState.required ?? null;
+  return h('div', {},
+    scoreBar(typeof entry.score === 'number' ? entry.score : null, required, null),
+    h('span', { class: 'cell-sub', text: `score ${entry.score ?? '–'} · required ${required ?? '–'}` }));
+}
+function hofCard(entry, mode) {
+  const name = hofEntryName(entry);
+  const url = hofPhotoUrl(entry);
+  const scenario = hofScenarioName(entry);
+  const headChildren = [];
+  if (url) {
+    const img = h('img', { class: 'hof-thumb', loading: 'lazy', alt: 'Entry photo' });
+    img.src = url;
+    const btn = h('button', { type: 'button', class: 'hof-thumb-btn', 'aria-label': `View larger photo for ${name}`, on: { click: (ev) => openHofPhoto(entry, ev.currentTarget) } }, img);
+    // If the server refuses the thumb for pending entries (Bearer-only route an <img> cannot send),
+    // degrade to the avatar tile instead of a broken image. Real-server fix requested in status/hof-admin.md.
+    img.addEventListener('error', () => {
+      const initials = name.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?';
+      btn.replaceWith(h('div', { class: 'hof-avatar', 'aria-hidden': 'true', text: initials }));
+    });
+    headChildren.push(btn);
+  } else {
+    const initials = name.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?';
+    headChildren.push(h('div', { class: 'hof-avatar', 'aria-hidden': 'true', text: initials }));
+  }
+  const titleParts = [h('span', { class: 'hof-name', text: name })];
+  if (entry.is_seed) titleParts.push(h('span', { class: 'hof-demo-ribbon', text: 'DEMO' }));
+  if (mode === 'approved' && entry.rank != null) titleParts.push(h('span', { class: 'hof-rank', text: `#${entry.rank}` }));
+  headChildren.push(h('div', {},
+    h('div', { class: 'rule-name' }, ...titleParts),
+    h('span', { class: 'mono muted small', text: maskId(entry.id) }),
+    url ? h('span', { class: 'cell-sub', text: 'Photo included — tap the thumbnail to enlarge' }) : h('span', { class: 'cell-sub', text: 'Text only (no photo)' })));
+  const body = [
+    h('div', { class: 'hof-card-head' }, ...headChildren),
+    h('div', { class: 'hof-meta' },
+      h('div', {}, `Topic: ${entry.topic || '–'}`),
+      scenario ? h('div', {}, `Scenario: ${scenario}`) : null,
+      h('div', {}, `Waiting ${formatAge(entry.created_at)} · ${fmtTime(entry.created_at)}`)),
+    hofScoreBar(entry),
+  ];
+  if (entry.review_line) body.push(h('blockquote', { class: 'hof-review', text: entry.review_line }));
+  const reason = hofReason(entry);
+  if (reason) body.push(h('p', { class: 'hof-meta' }, `Reason: ${reason}`));
+  if (Array.isArray(entry.audit) && entry.audit.length) {
+    body.push(h('ul', { class: 'hof-meta' }, entry.audit.map((a) => h('li', { text: `${a.action || 'audit'}${a.reason ? ` — ${a.reason}` : ''}${a.at ? ` · ${fmtTime(a.at)}` : ''}${a.actor ? ` · ${a.actor}` : ''}` }))));
+  }
+  const actions = [];
+  if (mode === 'pending') {
+    actions.push(
+      h('button', { type: 'button', class: 'btn small primary', text: 'Approve', 'aria-label': `Approve ${name}`, on: { click: () => approveHof(entry) } }),
+      h('button', { type: 'button', class: 'btn small danger', text: 'Reject', 'aria-label': `Reject ${name}`, on: { click: (ev) => rejectHof(entry, 'reject', ev.currentTarget) } }),
+      h('button', { type: 'button', class: 'btn small', text: 'Remove', 'aria-label': `Remove ${name}`, on: { click: (ev) => rejectHof(entry, 'remove', ev.currentTarget) } }));
+  } else if (mode === 'approved') {
+    actions.push(h('button', { type: 'button', class: 'btn small danger', text: 'Remove', 'aria-label': `Remove ${name} from the wall`, on: { click: (ev) => rejectHof(entry, 'remove', ev.currentTarget) } }));
+  }
+  if (actions.length) body.push(h('div', { class: 'hof-actions' }, ...actions));
+  const card = h('article', {
+    class: `hof-card${hofSelectedId === entry.id ? ' selected' : ''}`, tabindex: '0',
+    dataset: { hofId: String(entry.id || '') }, 'aria-label': `Hall of Fame entry ${name}`,
+  }, ...body);
+  card.addEventListener('focusin', () => { hofSelectedId = entry.id; for (const c of card.parentElement?.querySelectorAll('.hof-card') || []) c.classList.toggle('selected', c === card); });
+  return card;
+}
+function renderHofPending() {
+  const grid = $('hof-pending-grid'); if (!grid) return;
+  const focusedId = document.activeElement?.dataset?.hofId || null;
+  grid.replaceChildren(...hofState.pending.map((e) => hofCard(e, 'pending')));
+  $('hof-pending-empty').hidden = hofState.pending.length > 0;
+  $('hof-pending-more').hidden = !hofState.pendingCursor;
+  updateHofSummary();
+  if (focusedId) { const el = grid.querySelector(`[data-hof-id="${CSS.escape(focusedId)}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+function renderHofApproved() {
+  const grid = $('hof-approved-grid'); if (!grid) return;
+  grid.replaceChildren(...hofState.approved.map((e) => hofCard(e, 'approved')));
+  $('hof-approved-empty').hidden = hofState.approved.length > 0;
+  $('hof-approved-more').hidden = !hofState.approvedCursor;
+  updateHofSummary();
+}
+function renderHofLog() {
+  const list = $('hof-log-list'); if (!list) return;
+  list.replaceChildren(...hofState.log.map((e) => {
+    const reason = hofReason(e);
+    const auditTxt = Array.isArray(e.audit) && e.audit.length
+      ? e.audit.map((a) => `${a.action || ''}${a.reason ? `: ${a.reason}` : ''}`).join(' · ') : '';
+    return h('div', { class: 'hof-log-item', dataset: { hofId: String(e.id || '') } },
+      h('div', { class: 'rule-name' },
+        h('span', { class: 'hof-name', text: hofEntryName(e) }),
+        e.is_seed ? h('span', { class: 'hof-demo-ribbon', text: 'DEMO' }) : null,
+        h('span', { class: `badge ${e.status === 'removed' ? 'denied' : 'verdict-suspicious'}`, text: e.status || hofLogStatus })),
+      h('span', { class: 'cell-sub', text: `Topic: ${e.topic || '–'} · Score ${e.score ?? '–'} · ${maskId(e.id)} · ${fmtTime(e.created_at)}` }),
+      e.review_line ? h('span', { class: 'cell-sub', text: `“${e.review_line}”` }) : null,
+      reason ? h('span', { class: 'cell-sub', text: `Reason: ${reason}` }) : null,
+      auditTxt ? h('span', { class: 'cell-sub', text: `Audit: ${auditTxt}` }) : null);
+  }));
+  $('hof-log-empty').hidden = hofState.log.length > 0;
+  $('hof-log-more').hidden = !hofState.logCursor;
+  if ($('hof-log-note')) $('hof-log-note').textContent = hofState.log.length ? `${hofState.log.length} loaded · ${hofLogStatus}` : '';
+  updateHofSummary();
+}
+function renderHofCurrent() {
+  if (hofSubview === 'pending') renderHofPending();
+  else if (hofSubview === 'approved') renderHofApproved();
+  else if (hofSubview === 'log') renderHofLog();
+  updateHofSummary();
+}
+async function loadHofList(kind, append = false) {
+  const skeletonId = kind === 'pending' ? 'hof-pending-skeleton' : null;
+  if (skeletonId && !append && !hofState.pending.length) $(skeletonId).hidden = false;
+  try {
+    const status = kind === 'log' ? hofLogStatus : kind;
+    const qs = new URLSearchParams({ status, limit: String(HOF_PAGE) });
+    const cursor = append ? hofState[`${kind}Cursor`] : null;
+    if (cursor) qs.set('cursor', String(cursor));
+    const data = await api('GET', `/api/admin/hof?${qs.toString()}`);
+    const norm = normalizeHofList(data);
+    setHofError('');
+    const key = kind;
+    if (append) {
+      const seen = new Set(hofState[key].map((e) => String(e.id)));
+      hofState[key] = [...hofState[key], ...norm.entries.filter((e) => !seen.has(String(e.id)))];
+    } else hofState[key] = norm.entries;
+    hofState[`${kind}Cursor`] = norm.nextCursor;
+    hofState[`${kind}Total`] = norm.total;
+    const firstReq = norm.entries.find((e) => typeof e.required === 'number');
+    if (firstReq) hofState.required = firstReq.required;
+    $('hof-updated').textContent = `Last updated ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    renderHofCurrent();
+    return norm;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Could not load Hall of Fame', e); throw e; }
+    setHofError(`Could not load the Hall of Fame queue: ${e.message || e}`);
+    throw e;
+  } finally { if (skeletonId) $(skeletonId).hidden = true; }
+}
+async function loadHofCurrent(silent = false) {
+  try {
+    if (hofSubview === 'settings') { await loadHofSettings(true); return; }
+    await loadHofList(hofSubview === 'log' ? 'log' : hofSubview, false);
+  } catch (e) { if (!silent) { /* inline banner already set */ } }
+}
+function hofTakeOut(originKind, id) {
+  const list = hofState[originKind];
+  const idx = list.findIndex((e) => String(e.id) === String(id));
+  if (idx < 0) return null;
+  const [entry] = list.splice(idx, 1);
+  if (hofState[`${originKind}Total`] != null) hofState[`${originKind}Total`] = Math.max(0, hofState[`${originKind}Total`] - 1);
+  return { entry, idx };
+}
+function hofPutBack(originKind, snap) {
+  if (!snap) return;
+  const list = hofState[originKind];
+  if (!list.some((e) => String(e.id) === String(snap.entry.id))) list.splice(Math.min(snap.idx, list.length), 0, snap.entry);
+  if (hofState[`${originKind}Total`] != null) hofState[`${originKind}Total`] += 1;
+}
+async function hofAct(entry, action, originKind, reason = '') {
+  const snap = hofTakeOut(originKind, entry.id);
+  renderHofCurrent();
+  try {
+    await api('POST', `/api/admin/hof/${encodeURIComponent(entry.id)}/${action}`, reason ? { reason } : {});
+    toast(`${action === 'approve' ? 'Approved' : action === 'reject' ? 'Rejected' : 'Removed'} “${hofEntryName(entry)}”.`, 'success');
+    probeHofBadge().catch(() => {});
+    return true;
+  } catch (e) {
+    hofPutBack(originKind, snap);
+    renderHofCurrent();
+    reportError(`Could not ${action} “${hofEntryName(entry)}” (change reverted)`, e);
+    return false;
+  }
+}
+async function approveHof(entry) { return hofAct(entry, 'approve', 'pending', ''); }
+/* reason dialog */
+let hofReasonResolve = null;
+let hofReasonValue = null;
+function updateHofReasonCount() { $('hof-reason-count').textContent = `${$('hof-reason-text').value.length} / ${HOF_LIMITS.reason.max}`; }
+function askHofReason({ title, confirmLabel, subject }) {
+  return new Promise((resolve) => {
+    hofReasonResolve = resolve; hofReasonValue = null;
+    $('hof-reason-title').textContent = title;
+    $('hof-reason-confirm').textContent = confirmLabel;
+    $('hof-reason-subject').textContent = subject;
+    $('hof-reason-preset').value = '';
+    $('hof-reason-text').value = '';
+    $('e-hof-reason').hidden = true; $('hof-reason-error').hidden = true;
+    updateHofReasonCount();
+    const dlg = $('hof-reason-dialog');
+    if (!dlg.open) dlg.showModal();
+    $('hof-reason-preset').focus();
+  });
+}
+$('hof-reason-text')?.addEventListener('input', () => { updateHofReasonCount(); $('e-hof-reason').hidden = true; });
+$('hof-reason-preset')?.addEventListener('change', () => { $('e-hof-reason').hidden = true; });
+$('hof-reason-cancel')?.addEventListener('click', () => $('hof-reason-dialog').close());
+$('hof-reason-dialog')?.addEventListener('close', () => { const r = hofReasonResolve; hofReasonResolve = null; if (r) r(hofReasonValue); });
+$('hof-reason-form')?.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const { reason, error } = composeHofReason($('hof-reason-preset').value, $('hof-reason-text').value);
+  const err = $('e-hof-reason');
+  if (error) { err.hidden = false; err.textContent = error; $('hof-reason-text').focus(); return; }
+  if (!reason) { err.hidden = false; err.textContent = 'Choose a reason or add a short detail.'; $('hof-reason-preset').focus(); return; }
+  hofReasonValue = reason;
+  $('hof-reason-dialog').close();
+});
+async function rejectHof(entry, action, trigger) {
+  const originKind = action === 'remove' && hofSubview === 'approved' ? 'approved' : 'pending';
+  const reason = await askHofReason({
+    title: action === 'reject' ? 'Reject entry' : 'Remove entry',
+    confirmLabel: action === 'reject' ? 'Reject' : 'Remove',
+    subject: `${hofEntryName(entry)} · ${maskId(entry.id)} · score ${entry.score ?? '–'}`,
+  });
+  if (trigger) { /* focus returns via browser after dialog; keep card focus simple */ }
+  if (reason == null) return false;
+  return hofAct(entry, action, originKind, reason);
+}
+/* photo viewer + help */
+function openHofPhoto(entry, trigger) {
+  const url = hofPhotoUrl(entry);
+  if (!url) { toast('No photo on this entry.', 'error'); return; }
+  hofPhotoTrigger = trigger || document.activeElement;
+  $('hof-photo-caption').textContent = `${hofEntryName(entry)} · score ${entry.score ?? '–'} · ${maskId(entry.id)}`;
+  const img = $('hof-photo-img');
+  img.alt = `Photo for ${hofEntryName(entry)}`;
+  img.src = url;
+  const dlg = $('hof-photo-dialog');
+  if (!dlg.open) dlg.showModal();
+  $('hof-photo-close').focus();
+}
+$('hof-photo-close')?.addEventListener('click', () => $('hof-photo-dialog').close());
+$('hof-photo-dialog')?.addEventListener('close', () => { if (hofPhotoTrigger && document.contains(hofPhotoTrigger)) hofPhotoTrigger.focus(); });
+function openHofHelp(trigger) {
+  hofHelpTrigger = trigger || document.activeElement;
+  const dlg = $('hof-help-dialog');
+  if (!dlg.open) dlg.showModal();
+  $('hof-help-close').focus();
+}
+$('hof-help-close')?.addEventListener('click', () => $('hof-help-dialog').close());
+$('hof-help-dialog')?.addEventListener('close', () => { if (hofHelpTrigger && document.contains(hofHelpTrigger)) hofHelpTrigger.focus(); });
+$('hof-help-btn')?.addEventListener('click', (ev) => openHofHelp(ev.currentTarget));
+/* sub-tabs */
+const HOF_SUBVIEWS = ['pending', 'approved', 'log', 'settings'];
+function activateHofView(name, focus = false) {
+  hofSubview = name; hofView = name;
+  for (const n of HOF_SUBVIEWS) {
+    const tab = $(`hof-subtab-${n}`); const panel = $(`hof-view-${n}`);
+    if (!tab || !panel) continue;
+    tab.setAttribute('aria-selected', String(n === name));
+    tab.tabIndex = n === name ? 0 : -1;
+    panel.hidden = n !== name;
+  }
+  if (focus) $(`hof-subtab-${name}`)?.focus();
+}
+for (const n of HOF_SUBVIEWS) $(`hof-subtab-${n}`)?.addEventListener('click', () => { activateHofView(n); loadHofCurrent().catch(() => {}); });
+$('hof-subtablist')?.addEventListener('keydown', (ev) => {
+  const focused = (ev.target.id || '').replace(/^hof-subtab-/, '');
+  const idx = HOF_SUBVIEWS.includes(focused) ? HOF_SUBVIEWS.indexOf(focused) : HOF_SUBVIEWS.indexOf(hofSubview);
+  let next = null;
+  if (ev.key === 'ArrowRight') next = HOF_SUBVIEWS[(idx + 1) % HOF_SUBVIEWS.length];
+  else if (ev.key === 'ArrowLeft') next = HOF_SUBVIEWS[(idx - 1 + HOF_SUBVIEWS.length) % HOF_SUBVIEWS.length];
+  else if (ev.key === 'Home') next = HOF_SUBVIEWS[0];
+  else if (ev.key === 'End') next = HOF_SUBVIEWS[HOF_SUBVIEWS.length - 1];
+  if (next) { ev.preventDefault(); activateHofView(next, true); loadHofCurrent().catch(() => {}); }
+});
+$('hof-refresh')?.addEventListener('click', async () => { $('hof-refresh').disabled = true; try { await loadHofCurrent(); probeHofBadge().catch(() => {}); } finally { $('hof-refresh').disabled = false; } });
+$('hof-pending-more')?.addEventListener('click', () => loadHofList('pending', true).catch(() => {}));
+$('hof-approved-more')?.addEventListener('click', () => loadHofList('approved', true).catch(() => {}));
+$('hof-log-more')?.addEventListener('click', () => loadHofList('log', true).catch(() => {}));
+$('hof-log-filter')?.addEventListener('change', (ev) => { hofLogStatus = ev.target.value; hofState.log = []; hofState.logCursor = null; loadHofList('log', false).catch(() => {}); });
+$('hof-bulk-approve')?.addEventListener('click', async () => {
+  const candidates = hofState.pending.filter(isCleanTextEntry);
+  if (!candidates.length) return;
+  const yes = await confirmDialog({ title: 'Approve clean text-only entries?', message: `Approve ${candidates.length} text-only entr${candidates.length === 1 ? 'y' : 'ies'} with no photo, links, markup or impersonation words? Everything else stays in the queue.`, confirmLabel: 'Approve all', danger: false });
+  if (!yes) return;
+  const snaps = [];
+  for (const e of candidates) snaps.push({ ...hofTakeOut('pending', e.id), kind: 'pending' });
+  renderHofCurrent();
+  const failed = [];
+  for (const e of candidates) {
+    try { await api('POST', `/api/admin/hof/${encodeURIComponent(e.id)}/approve`, {}); }
+    catch (err) { failed.push(e); if (err instanceof ApiError && err.status === 401) { reportError('Bulk approve failed', err); break; } }
+  }
+  for (const e of failed) { const s = snaps.find((x) => x && String(x.entry.id) === String(e.id)); hofPutBack('pending', s); }
+  renderHofCurrent();
+  if (failed.length) toast(`Bulk approve: ${candidates.length - failed.length} approved, ${failed.length} reverted after a server error.`, 'error');
+  else toast(`Approved ${candidates.length} clean text-only entries.`, 'success');
+  probeHofBadge().catch(() => {});
+});
+/* queue keyboard shortcuts */
+document.addEventListener('keydown', (ev) => {
+  if (activeTab !== 'hof' || $('dashboard').hidden) return;
+  if (document.querySelector('dialog[open]')) return; // dialogs handle their own keys (Esc = native close)
+  const tag = document.activeElement?.tagName || '';
+  if (/INPUT|TEXTAREA|SELECT/.test(tag) || document.activeElement?.isContentEditable) return;
+  if (ev.key === '?') { ev.preventDefault(); openHofHelp(document.activeElement); return; }
+  if (hofSubview !== 'pending') return;
+  const grid = $('hof-pending-grid');
+  const cards = grid ? [...grid.querySelectorAll('.hof-card')] : [];
+  if (!cards.length) return;
+  const focusedIdx = cards.findIndex((c) => c === document.activeElement);
+  const selectedIdx = cards.findIndex((c) => String(c.dataset.hofId) === String(hofSelectedId));
+  const curIdx = focusedIdx >= 0 ? focusedIdx : selectedIdx;
+  const focusCard = (i) => { const c = cards[Math.max(0, Math.min(cards.length - 1, i))]; if (c) { c.focus(); hofSelectedId = hofState.pending.find((e) => String(e.id) === String(c.dataset.hofId))?.id; } };
+  if (ev.key === 'j' || ev.key === 'J') { ev.preventDefault(); focusCard(curIdx < 0 ? 0 : curIdx + 1); }
+  else if (ev.key === 'k' || ev.key === 'K') { ev.preventDefault(); focusCard(curIdx < 0 ? 0 : curIdx - 1); }
+  else if (ev.key === 'a' || ev.key === 'A') {
+    const entry = hofState.pending.find((e) => String(e.id) === String(cards[curIdx >= 0 ? curIdx : 0]?.dataset.hofId)) || hofState.pending[0];
+    if (entry) { ev.preventDefault(); approveHof(entry); }
+  } else if (ev.key === 'r' || ev.key === 'R') {
+    const entry = hofState.pending.find((e) => String(e.id) === String(cards[curIdx >= 0 ? curIdx : 0]?.dataset.hofId)) || hofState.pending[0];
+    if (entry) { ev.preventDefault(); rejectHof(entry, 'reject', document.activeElement); }
+  }
+});
+/* settings */
+const HOF_FIELD_EL = { enabled: 'hof-enabled', min_score: 'hof-min-score', board_size: 'hof-board-size', photo_review: 'hof-photo-review', auto_approve_text: 'hof-auto-text', retention_days: 'hof-retention', per_ip_daily_cap: 'hof-per-ip', name_blocklist: 'hof-blocklist-add', photos_enabled: 'hof-photos-enabled', persist_owner_token: 'hof-persist-owner-token', contact: 'hof-contact' };
+function updateHofImageModerationChip(value) {
+  const chip = $('hof-image-moderation-chip'); if (!chip) return;
+  if (value === true) { chip.textContent = 'Image moderation: ON (server env — read-only)'; chip.className = 'badge lat-warn'; }
+  else if (value === false) { chip.textContent = 'Image moderation: OFF (server env — read-only)'; chip.className = 'badge lat-ok'; }
+  else { chip.textContent = 'Image moderation: not reported by server'; chip.className = 'badge'; }
+}
+function setHofFieldError(field, message) {
+  const p = $(`e-hof-${field}`); if (!p) return;
+  p.hidden = !message; p.textContent = message || '';
+  const input = $(HOF_FIELD_EL[field]);
+  if (input) { if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid'); }
+}
+function clearHofSettingsErrors() { for (const f of Object.keys(HOF_FIELD_EL)) setHofFieldError(f, ''); const p = $('hof-settings-error'); p.hidden = true; p.textContent = ''; }
+function showHofSettingsErrors(errors) {
+  clearHofSettingsErrors();
+  let first = null; const general = [];
+  for (const { field, message } of errors) {
+    if (HOF_FIELD_EL[field]) { setHofFieldError(field, message); first = first || field; }
+    else general.push(field ? `${field}: ${message}` : message);
+  }
+  if (general.length) { const p = $('hof-settings-error'); p.hidden = false; p.textContent = general.join('; '); }
+  if (first) $(HOF_FIELD_EL[first])?.focus();
+  return errors.length > 0;
+}
+function updateHofMinScoreHint() {
+  const req = hofState.required;
+  const el = $('hof-min-score-hint');
+  if (el) el.textContent = `Current required score to get in: ${req == null ? '–' : req} · Recommended default: ${recommendedMinScore(req)}`;
+}
+function renderHofBlocklist() {
+  const wrap = $('hof-blocklist-chips'); if (!wrap) return;
+  wrap.replaceChildren(...hofBlocklist.map((word, i) => h('span', { class: 'hof-chip' },
+    h('span', { text: word }),
+    h('button', { type: 'button', 'aria-label': `Remove blocklist word ${word}`, text: '×', on: { click: () => { hofBlocklist.splice(i, 1); renderHofBlocklist(); } } }))));
+  if (!hofBlocklist.length) wrap.append(h('span', { class: 'muted small', text: 'No blocked words yet.' }));
+}
+function fillHofSettings(data) {
+  const s = { ...HOF_DEFAULT_SETTINGS, ...(data && typeof data === 'object' ? data : {}) };
+  if (typeof s.enabled === 'boolean') $('hof-enabled').checked = s.enabled;
+  $('hof-min-score').value = String(s.min_score); $('hof-min-score-range').value = String(s.min_score);
+  $('hof-board-size').value = String(s.board_size);
+  $('hof-photo-review').value = ['admin', 'auto'].includes(s.photo_review) ? s.photo_review : 'admin';
+  $('hof-photo-review-warning').hidden = $('hof-photo-review').value !== 'auto';
+  $('hof-auto-text').checked = !!s.auto_approve_text;
+  $('hof-retention').value = String(s.retention_days);
+  $('hof-per-ip').value = String(s.per_ip_daily_cap);
+  $('hof-photos-enabled').checked = s.photos_enabled !== false;
+  $('hof-persist-owner-token').checked = s.persist_owner_token !== false;
+  $('hof-contact').value = s.contact == null ? '' : String(s.contact);
+  if ('image_moderation' in s) updateHofImageModerationChip(s.image_moderation === true);
+  hofBlocklist = Array.isArray(s.name_blocklist) ? [...s.name_blocklist] : [];
+  if (typeof s.required === 'number') hofState.required = s.required;
+  updateHofMinScoreHint();
+  renderHofBlocklist();
+}
+async function loadHofSettings(force = false) {
+  if (hofState.settingsLoaded && !force) return;
+  try {
+    const [hofSettings, thresholdData, hofStats] = await Promise.all([
+      api('GET', '/api/admin/hof/settings'),
+      api('GET', '/api/settings').catch(() => null),
+      // PRD §16.2/§16.6: public stats carries the real retention/image_moderation/photos/contact flags (never hard-coded)
+      api('GET', '/api/hof/stats').catch(() => null),
+    ]);
+    if (thresholdData && typeof thresholdData.access_threshold === 'number') hofState.required = 100 - thresholdData.access_threshold;
+    fillHofSettings(hofSettings);
+    if (hofStats && typeof hofStats === 'object') {
+      if ('image_moderation' in hofStats) updateHofImageModerationChip(hofStats.image_moderation === true);
+    }
+    hofState.settingsLoaded = true;
+    setHofError('');
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Could not load Hall of Fame settings', e); throw e; }
+    if (e instanceof ApiError && e.status === 404) setHofError('Hall of Fame is not available on this server yet (settings endpoint 404). Enable HOF_ENABLED and deploy the HoF server routes.');
+    else setHofError(`Could not load Hall of Fame settings: ${e.message || e}`);
+    throw e;
+  }
+}
+function readHofSettingsForm() {
+  const num = (id) => { const v = $(id).value.trim(); return v === '' ? NaN : Number(v); };
+  return {
+    enabled: $('hof-enabled').checked,
+    min_score: num('hof-min-score'),
+    board_size: num('hof-board-size'),
+    photo_review: $('hof-photo-review').value,
+    auto_approve_text: $('hof-auto-text').checked,
+    retention_days: num('hof-retention'),
+    per_ip_daily_cap: num('hof-per-ip'),
+    name_blocklist: [...hofBlocklist],
+    photos_enabled: $('hof-photos-enabled').checked,
+    persist_owner_token: $('hof-persist-owner-token').checked,
+    contact: $('hof-contact').value.trim(),
+  };
+}
+$('hof-min-score-range')?.addEventListener('input', (ev) => { $('hof-min-score').value = ev.target.value; setHofFieldError('min_score', ''); });
+$('hof-min-score')?.addEventListener('input', (ev) => { const n = Number(ev.target.value); if (Number.isInteger(n) && n >= 0 && n <= 100) $('hof-min-score-range').value = String(n); setHofFieldError('min_score', ''); });
+$('hof-photo-review')?.addEventListener('change', (ev) => { $('hof-photo-review-warning').hidden = ev.target.value !== 'auto'; setHofFieldError('photo_review', ''); });
+$('hof-photos-enabled')?.addEventListener('change', () => setHofFieldError('photos_enabled', ''));
+$('hof-persist-owner-token')?.addEventListener('change', () => setHofFieldError('persist_owner_token', ''));
+$('hof-contact')?.addEventListener('input', () => setHofFieldError('contact', ''));
+function hofAddBlocklistWord(raw) {
+  const word = String(raw || '').trim();
+  if (!word) return;
+  if (word.length > HOF_LIMITS.blocklist_item.max) { setHofFieldError('name_blocklist', `each word must be 1-${HOF_LIMITS.blocklist_item.max} characters`); return; }
+  setHofFieldError('name_blocklist', '');
+  if (!hofBlocklist.some((w) => w.toLowerCase() === word.toLowerCase())) hofBlocklist.push(word);
+  renderHofBlocklist();
+}
+$('hof-blocklist-add-btn')?.addEventListener('click', () => { hofAddBlocklistWord($('hof-blocklist-add').value); $('hof-blocklist-add').value = ''; $('hof-blocklist-add').focus(); });
+$('hof-blocklist-add')?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('hof-blocklist-add-btn').click(); } });
+$('hof-blocklist-import-btn')?.addEventListener('click', () => {
+  const words = parseBlocklistText($('hof-blocklist-import').value);
+  for (const w of words) if (!hofBlocklist.some((x) => x.toLowerCase() === w.toLowerCase())) hofBlocklist.push(w);
+  renderHofBlocklist();
+  toast(`Imported blocklist words (${words.length} parsed). Save settings to apply.`, 'success');
+});
+$('hof-settings-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const values = readHofSettingsForm();
+  if (showHofSettingsErrors(validateHofSettings(values))) return;
+  $('hof-settings-save').disabled = true;
+  try {
+    const saved = await api('PUT', '/api/admin/hof/settings', values);
+    fillHofSettings(saved && typeof saved === 'object' && ('min_score' in saved) ? saved : values);
+    hofState.settingsLoaded = true;
+    toast('Hall of Fame settings saved.', 'success');
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Save failed', e); return; }
+    if (e instanceof ApiError && (e.code === 'validation_failed' || Array.isArray(e.details))) {
+      const map = detailsToMap(e.details);
+      const list = Object.entries(map).map(([field, message]) => ({ field, message }));
+      if (!list.length) list.push({ field: '', message: e.message });
+      showHofSettingsErrors(list);
+    } else {
+      const p = $('hof-settings-error'); p.hidden = false; p.textContent = e.message || 'Save failed.';
+    }
+  } finally { $('hof-settings-save').disabled = false; }
+});
+/* demo seed / purge + export */
+async function hofReloadAll() {
+  hofState.pending = []; hofState.approved = []; hofState.log = [];
+  hofState.pendingCursor = hofState.approvedCursor = hofState.logCursor = null;
+  hofState.pendingTotal = hofState.approvedTotal = hofState.logTotal = null;
+  await loadHofCurrent();
+  probeHofBadge().catch(() => {});
+}
+$('hof-seed-btn')?.addEventListener('click', async () => {
+  const raw = $('hof-seed-count').value.trim();
+  const count = raw === '' ? NaN : Number(raw);
+  if (!Number.isInteger(count) || count < 1 || count > 50) { toast('Seed count must be a whole number 1-50.', 'error'); $('hof-seed-count').focus(); return; }
+  const yes = await confirmDialog({ title: 'Seed demo entries?', message: `Seed ${count} DEMO entries? They are synthetic, ribboned DEMO in the admin lists, and can be purged with one click.`, confirmLabel: 'Seed demo entries', danger: false });
+  if (!yes) return;
+  try {
+    const data = await api('POST', '/api/admin/hof/seed', { count });
+    const created = data?.count ?? data?.created ?? data?.seeded ?? count;
+    toast(`Seeded ${created} demo entries.`, 'success');
+    await hofReloadAll();
+  } catch (e) { reportError('Could not seed demo entries', e); }
+});
+$('hof-purge-demo')?.addEventListener('click', async () => {
+  const known = [...hofState.pending, ...hofState.approved, ...hofState.log].filter((e) => e && e.is_seed).length;
+  const yes = await confirmDialog({ title: 'Purge demo entries?', message: known ? `Purge ${known} DEMO entr${known === 1 ? 'y' : 'ies'} in the loaded lists (and any other demo entries on the server)? This cannot be undone.` : 'Purge all DEMO entries on the server? This cannot be undone.', confirmLabel: 'Purge demo entries', danger: true });
+  if (!yes) return;
+  try {
+    const data = await api('DELETE', '/api/admin/hof/seed');
+    const removed = data?.removed ?? data?.count ?? null;
+    toast(removed == null ? 'Demo entries purged.' : `Purged ${removed} demo entries.`, 'success');
+    await hofReloadAll();
+  } catch (e) { reportError('Could not purge demo entries', e); }
+});
+$('hof-export')?.addEventListener('click', async () => {
+  const btn = $('hof-export'); btn.disabled = true;
+  try {
+    const res = await fetch('/api/admin/hof/export', { headers: { Authorization: `Bearer ${tokenStore.get()}` } });
+    if (!res.ok) {
+      let msg = `Export failed (${res.status})`;
+      try { const d = await res.json(); if (d?.message) msg = d.message; } catch { /* keep default */ }
+      throw new ApiError(res.status, 'export_failed', msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: 'hall-of-fame-export.csv' });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Hall of Fame CSV exported.', 'success');
+  } catch (e) { reportError('Could not export Hall of Fame CSV', e); }
+  finally { btn.disabled = false; }
+});
 
 boot();

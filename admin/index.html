@@ -41,6 +41,7 @@
         <button type="button" role="tab" id="tab-reports" aria-controls="panel-reports" aria-selected="false" tabindex="-1">Sessions</button>
         <button type="button" role="tab" id="tab-scenarios" aria-controls="panel-scenarios" aria-selected="false" tabindex="-1">Scenarios</button>
         <button type="button" role="tab" id="tab-latency" aria-controls="panel-latency" aria-selected="false" tabindex="-1">Latency</button>
+        <button type="button" role="tab" id="tab-hof" aria-controls="panel-hof" aria-selected="false" tabindex="-1">Hall of Fame <span id="hof-badge" class="badge hof-badge" hidden>0</span></button>
         <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
       </div>
 
@@ -184,6 +185,179 @@
         </div>
       </section>
 
+      <section id="panel-hof" role="tabpanel" aria-labelledby="tab-hof" tabindex="0" hidden>
+        <h2>Hall of Fame moderation</h2>
+        <p class="hint">Approve, reject or remove wall entries. Everything from players is shown as plain text. Shortcuts in the queue: <kbd>A</kbd> approve · <kbd>R</kbd> reject · <kbd>J</kbd>/<kbd>K</kbd> next/previous · <kbd>?</kbd> help. Refreshes every 20 s while open.</p>
+        <dl class="summary hof-summary" aria-label="Hall of Fame queue summary">
+          <div><dt>Pending queue</dt><dd id="hof-pending-count">–</dd></div>
+          <div><dt>Oldest pending</dt><dd id="hof-oldest">–</dd></div>
+          <div><dt>Approved on wall</dt><dd id="hof-approved-count">–</dd></div>
+        </dl>
+        <p id="hof-error" class="banner error-banner" role="alert" hidden></p>
+        <div class="toolbar">
+          <button type="button" id="hof-refresh" class="btn primary">Refresh now</button>
+          <button type="button" id="hof-help-btn" class="btn" aria-haspopup="dialog">? Shortcuts</button>
+          <button type="button" id="hof-export" class="btn">Export CSV</button>
+          <span class="spacer"></span>
+          <span id="hof-updated" class="muted small" role="status"></span>
+        </div>
+
+        <div class="tabs hof-subtabs" role="tablist" aria-label="Hall of Fame views" id="hof-subtablist">
+          <button type="button" role="tab" id="hof-subtab-pending" aria-controls="hof-view-pending" aria-selected="true">Pending <span id="hof-subbadge-pending" class="badge hof-badge" hidden>0</span></button>
+          <button type="button" role="tab" id="hof-subtab-approved" aria-controls="hof-view-approved" aria-selected="false" tabindex="-1">Approved</button>
+          <button type="button" role="tab" id="hof-subtab-log" aria-controls="hof-view-log" aria-selected="false" tabindex="-1">Rejected / Removed</button>
+          <button type="button" role="tab" id="hof-subtab-settings" aria-controls="hof-view-settings" aria-selected="false" tabindex="-1">Settings</button>
+        </div>
+
+        <section id="hof-view-pending" role="tabpanel" aria-labelledby="hof-subtab-pending" tabindex="0">
+          <div class="toolbar">
+            <button type="button" id="hof-bulk-approve" class="btn">Approve clean text-only (0)</button>
+            <span id="hof-pending-note" class="muted small" role="status"></span>
+          </div>
+          <p id="hof-pending-empty" class="muted" hidden>Nothing waiting — the door is quiet.</p>
+          <div id="hof-pending-skeleton" class="skeleton-wrap" aria-hidden="true" hidden>
+            <div class="skeleton-bar"></div><div class="skeleton-bar"></div><div class="skeleton-bar"></div>
+          </div>
+          <div id="hof-pending-grid" class="hof-grid"></div>
+          <div class="toolbar"><button type="button" id="hof-pending-more" class="btn" hidden>Load more</button></div>
+        </section>
+
+        <section id="hof-view-approved" role="tabpanel" aria-labelledby="hof-subtab-approved" tabindex="0" hidden>
+          <p id="hof-approved-empty" class="muted" hidden>No approved entries yet — the city wall is bare.</p>
+          <div id="hof-approved-grid" class="hof-grid"></div>
+          <div class="toolbar"><button type="button" id="hof-approved-more" class="btn" hidden>Load more</button></div>
+        </section>
+
+        <section id="hof-view-log" role="tabpanel" aria-labelledby="hof-subtab-log" tabindex="0" hidden>
+          <div class="toolbar">
+            <div class="field inline filter-field">
+              <label for="hof-log-filter">Status</label>
+              <select id="hof-log-filter">
+                <option value="rejected">Rejected</option>
+                <option value="removed">Removed</option>
+              </select>
+            </div>
+            <span id="hof-log-note" class="muted small" role="status"></span>
+          </div>
+          <p id="hof-log-empty" class="muted" hidden>Nothing here yet.</p>
+          <div id="hof-log-list" class="hof-log-list"></div>
+          <div class="toolbar"><button type="button" id="hof-log-more" class="btn" hidden>Load more</button></div>
+        </section>
+
+        <section id="hof-view-settings" role="tabpanel" aria-labelledby="hof-subtab-settings" tabindex="0" hidden>
+          <form id="hof-settings-form" novalidate class="card hof-settings-card">
+            <h3>Hall of Fame settings</h3>
+            <div class="field inline">
+              <input id="hof-enabled" type="checkbox" role="switch">
+              <label for="hof-enabled">Hall of Fame enabled</label>
+            </div>
+            <p class="error-text" id="e-hof-enabled" hidden></p>
+
+            <div class="field inline">
+              <input id="hof-photos-enabled" type="checkbox" role="switch">
+              <label for="hof-photos-enabled">Photos enabled</label>
+            </div>
+            <p class="hint">Turn off for youth/school events: photo endpoints return 403 and the door-camera step is skipped; text-only entries are still allowed. Photos are 18+ self-declaration only when this is on.</p>
+            <p class="error-text" id="e-hof-photos_enabled" hidden></p>
+
+            <div class="field inline">
+              <input id="hof-persist-owner-token" type="checkbox" role="switch">
+              <label for="hof-persist-owner-token">Persist the owner token on this device</label>
+            </div>
+            <p class="hint">Turn off for shared kiosks: the player's manage token is shown once (with a copy button) and is not stored in the browser.</p>
+            <p class="error-text" id="e-hof-persist_owner_token" hidden></p>
+
+            <div class="field">
+              <label for="hof-contact">Contact for takedown requests <span class="muted">(optional, up to 120 characters)</span></label>
+              <input id="hof-contact" name="contact" type="text" maxlength="140" autocomplete="off" placeholder="privacy@venue.example" aria-describedby="hof-contact-hint e-hof-contact">
+              <p class="hint" id="hof-contact-hint">Shown to players in the city detail card footer and on the manage page so they can request a takedown. Leave blank for none.</p>
+              <p class="error-text" id="e-hof-contact" hidden></p>
+            </div>
+
+            <div class="field">
+              <label for="hof-min-score">Minimum score to appear on the wall (0–100)</label>
+              <p class="hint" id="hof-min-score-hint">Current required score to get in: – · Recommended default: –</p>
+              <div class="weight-row">
+                <input id="hof-min-score-range" type="range" min="0" max="100" step="1" aria-label="Minimum score slider" aria-describedby="hof-min-score-hint e-hof-min_score">
+                <input id="hof-min-score" name="min_score" type="number" min="0" max="100" step="1" inputmode="numeric" aria-describedby="hof-min-score-hint e-hof-min_score">
+              </div>
+              <p class="error-text" id="e-hof-min_score" hidden></p>
+            </div>
+
+            <div class="row2">
+              <div class="field">
+                <label for="hof-board-size">Board size (10–500)</label>
+                <input id="hof-board-size" name="board_size" type="number" min="10" max="500" step="1" inputmode="numeric" aria-describedby="e-hof-board_size">
+                <p class="error-text" id="e-hof-board_size" hidden></p>
+              </div>
+              <div class="field">
+                <label for="hof-retention">Retention days for approved entries (1–3650)</label>
+                <input id="hof-retention" name="retention_days" type="number" min="1" max="3650" step="1" inputmode="numeric" aria-describedby="hof-retention-info e-hof-retention_days">
+                <p class="hint" id="hof-retention-info">Approved entries are purged after this many days. Pending entries are purged after 14 days and rejected entries after 7 days (fixed, not editable here); the audit trail (no names or photos) is kept for 365 days.</p>
+                <p class="error-text" id="e-hof-retention_days" hidden></p>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="hof-photo-review">Photo review</label>
+              <select id="hof-photo-review" name="photo_review" aria-describedby="hof-photo-review-warning e-hof-photo_review">
+                <option value="admin">Admin reviews every photo (recommended)</option>
+                <option value="auto">Auto — approve photos automatically</option>
+              </select>
+              <p id="hof-photo-review-warning" class="banner warn hof-setting-warn" role="alert" hidden><strong>Warning:</strong> “auto” needs image moderation, which sends photos to a third party. Photos should only be auto-approved when the organiser has enabled a moderation provider and told players about it (PRD §9). Prefer human review.</p>
+              <p class="hint"><span id="hof-image-moderation-chip" class="badge">Image moderation: not reported by server</span> <span>Read-only status from the server environment — there is no toggle here. When it is ON, photos are sent to a third-party moderation provider; when OFF (default), no photo ever leaves this server.</span></p>
+              <p class="error-text" id="e-hof-photo_review" hidden></p>
+            </div>
+
+            <div class="field inline">
+              <input id="hof-auto-text" type="checkbox" role="switch">
+              <label for="hof-auto-text">Auto-approve clean text-only entries (after the name blocklist check)</label>
+            </div>
+            <p class="error-text" id="e-hof-auto_approve_text" hidden></p>
+
+            <div class="field">
+              <label for="hof-per-ip">Per-IP daily cap (1–1000)</label>
+              <input id="hof-per-ip" name="per_ip_daily_cap" type="number" min="1" max="1000" step="1" inputmode="numeric" aria-describedby="e-hof-per_ip_daily_cap">
+              <p class="error-text" id="e-hof-per_ip_daily_cap" hidden></p>
+            </div>
+
+            <fieldset class="sub">
+              <legend>Name blocklist</legend>
+              <p class="hint">Names containing any of these words are flagged for review instead of auto-approving.</p>
+              <div id="hof-blocklist-chips" class="hof-chips" aria-live="polite"></div>
+              <div class="weight-row">
+                <input id="hof-blocklist-add" type="text" placeholder="Add a word" autocomplete="off" aria-label="Blocklist word to add" aria-describedby="e-hof-name_blocklist">
+                <button type="button" id="hof-blocklist-add-btn" class="btn">Add</button>
+              </div>
+              <div class="field mt">
+                <label for="hof-blocklist-import">Import (one per line, or comma / semicolon separated)</label>
+                <textarea id="hof-blocklist-import" rows="3"></textarea>
+              </div>
+              <button type="button" id="hof-blocklist-import-btn" class="btn">Import words</button>
+              <p class="error-text" id="e-hof-name_blocklist" hidden></p>
+            </fieldset>
+
+            <p id="hof-settings-error" class="error-text" role="alert" hidden></p>
+            <button type="submit" class="btn primary" id="hof-settings-save">Save Hall of Fame settings</button>
+          </form>
+
+          <div class="card">
+            <h3>Demo data</h3>
+            <p class="hint">Seed entries are synthetic, ribboned <strong>DEMO</strong> in every list, and excluded from the public board stats. Purge removes them all.</p>
+            <div class="toolbar">
+              <div class="field inline filter-field">
+                <label for="hof-seed-count">Seed</label>
+                <input id="hof-seed-count" type="number" min="1" max="50" step="1" value="12" inputmode="numeric">
+                <span class="muted small">demo entries</span>
+              </div>
+              <button type="button" id="hof-seed-btn" class="btn">Seed demo entries</button>
+              <button type="button" id="hof-purge-demo" class="btn danger">Purge demo entries</button>
+            </div>
+            <p id="hof-demo-note" class="muted small" role="status"></p>
+          </div>
+        </section>
+      </section><!-- /panel-hof -->
+
       <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
         <form id="settings-form" novalidate class="card">
           <h2>Access threshold</h2>
@@ -305,6 +479,55 @@
       <p class="error-text" id="scenario-form-error" role="alert" hidden></p>
       <div class="dialog-actions"><span class="spacer"></span><button type="button" class="btn" id="scenario-cancel">Cancel</button><button type="submit" class="btn primary" id="scenario-save">Save</button></div>
     </form>
+  </dialog>
+
+  <!-- Hall of Fame: reject/remove reason -->
+  <dialog id="hof-reason-dialog" aria-labelledby="hof-reason-title">
+    <form id="hof-reason-form" novalidate>
+      <h2 id="hof-reason-title">Reject entry</h2>
+      <p id="hof-reason-subject" class="muted small"></p>
+      <div class="field">
+        <label for="hof-reason-preset">Reason</label>
+        <select id="hof-reason-preset" aria-describedby="e-hof-reason">
+          <option value="">Select a reason…</option>
+          <option value="Inappropriate name">Inappropriate name</option>
+          <option value="Inappropriate photo">Inappropriate photo</option>
+          <option value="Spam / off-topic">Spam / off-topic</option>
+          <option value="Impersonation / copyright">Impersonation / copyright</option>
+          <option value="Privacy / takedown request">Privacy / takedown request</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="hof-reason-text">Details <span class="muted">(optional, up to 200 characters)</span></label>
+        <input id="hof-reason-text" type="text" maxlength="260" autocomplete="off" aria-describedby="hof-reason-count e-hof-reason">
+        <p class="hint"><span id="hof-reason-count">0 / 200</span></p>
+        <p class="error-text" id="e-hof-reason" hidden></p>
+      </div>
+      <p id="hof-reason-error" class="error-text" role="alert" hidden></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="btn" id="hof-reason-cancel">Cancel</button><button type="submit" class="btn danger" id="hof-reason-confirm">Reject</button></div>
+    </form>
+  </dialog>
+
+  <!-- Hall of Fame: photo viewer -->
+  <dialog id="hof-photo-dialog" aria-labelledby="hof-photo-title">
+    <h2 id="hof-photo-title">Entry photo</h2>
+    <p id="hof-photo-caption" class="muted small"></p>
+    <img id="hof-photo-img" class="hof-photo-big" alt="Larger preview of the entry photo">
+    <div class="dialog-actions"><span class="spacer"></span><button type="button" class="btn primary" id="hof-photo-close">Close (Esc)</button></div>
+  </dialog>
+
+  <!-- Hall of Fame: keyboard help -->
+  <dialog id="hof-help-dialog" aria-labelledby="hof-help-title">
+    <h2 id="hof-help-title">Queue keyboard shortcuts</h2>
+    <dl class="kv">
+      <div><dt>A</dt><dd>Approve the selected entry</dd></div>
+      <div><dt>R</dt><dd>Reject the selected entry (opens the reason dialog)</dd></div>
+      <div><dt>J / K</dt><dd>Next / previous entry</dd></div>
+      <div><dt>?</dt><dd>This help</dd></div>
+      <div><dt>Esc</dt><dd>Close dialogs and the photo viewer</dd></div>
+    </dl>
+    <div class="dialog-actions"><span class="spacer"></span><button type="button" class="btn primary" id="hof-help-close">Close (Esc)</button></div>
   </dialog>
 
   <!-- Confirm -->
