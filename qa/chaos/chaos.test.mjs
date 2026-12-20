@@ -180,9 +180,9 @@ describe('1. transcribe failures', () => {
       await sleep(50); assert.deepEqual(s.files(), []);
     } finally { await s.close(); }
   });
-  test('BUG-TIMEOUT topic transcribe hangs -> request must not hang forever (desired: timely 5xx)', { todo: 'BUG-05: no timeout around extractAudio/transcribeClip in topic+submit pipeline (server/game/routes.js topic handler, runSubmitJob)' }, async () => {
+  test('BUG-TIMEOUT topic transcribe hangs -> timely 504 timeout (BUG-05)', async () => {
     const g = gate();
-    const s = await start({ depsOver: { transcribeClip: async () => { await g.p; return { text: 'quantum computing', word_count: 2, latency_ms: 1 }; } } });
+    const s = await start({ depsOver: { transcribeClip: async () => { await g.p; return { text: 'quantum computing', word_count: 2, latency_ms: 1 }; } }, serverOpts: { stepTimeoutMs: 150, jobTimeoutMs: 600 } });
     try {
       const id = await s.makeSession();
       const raced = await Promise.race([
@@ -190,6 +190,8 @@ describe('1. transcribe failures', () => {
         sleep(1200).then(() => ({ done: false })),
       ]);
       assert.equal(raced.done, true, 'topic request hung >1200ms with no timeout');
+      assert.equal(raced.r.status, 504, raced.r.text);
+      assert.equal(raced.r.json?.error, 'timeout', raced.r.text);
       g.release();
     } finally { g.release(); await s.close(); }
   });
@@ -251,14 +253,15 @@ describe('2. respond / judge failures', () => {
 
 describe('3. extractAudio MediaError codes', () => {
   for (const code of ['no_audio', 'bad_media', 'too_long', 'ffmpeg_missing']) {
-    test(`topic extractAudio ${code} -> HTTP per MediaError.status, code preserved, no internals`, { todo: `BUG-03: MediaError (${code}) collapses to 500 internal_error on topic route — sendError only honours ApiError (server/rules/http.js:30-40), MediaError.status/code dropped (server/media/ffmpeg.js:17-30)` }, async () => {
+    test(`topic extractAudio ${code} -> HTTP per MediaError.status, code preserved, no internals`, async () => {
       const probe = new MediaError(code, 'x');
       const s = await start({ depsOver: { extractAudio: async () => { throw new MediaError(code, `media secret path /home/x ${code}`); } } });
       try {
         const id = await s.makeSession();
         const r = await s.topic(id, 'quantum computing');
         assert.equal(r.status, probe.status, `expected ${probe.status} (${code}) got ${r.status} ${r.text}`);
-        assert.equal(r.json?.error, code, r.text);
+        // ffmpeg_missing is a server misconfiguration: generic 500 internal_error (never name the binary).
+        assert.equal(r.json?.error, code === 'ffmpeg_missing' ? 'internal_error' : code, r.text);
         assert.ok(noLeak(r.text), r.text);
         await sleep(50); assert.deepEqual(s.files(), []);
       } finally { await s.close(); }
@@ -317,7 +320,7 @@ describe('4. DELETE while processing', () => {
 });
 
 describe('5. races & misuse', () => {
-  test('10 parallel submits -> exactly one 202, rest 409 already_submitted', { todo: 'BUG-01: submit TOCTOU race — status check (routes.js submit handler) separated from UPDATE processing by await saveBody; observed 5x202/5x409. Fix: atomic UPDATE ... WHERE status=topic_done claim before saveBody (or after, with changes==0 -> 409 + delete file)' }, async () => {
+  test('10 parallel submits -> exactly one 202, rest 409 already_submitted (BUG-01)', async () => {
     const g = gate();
     const s = await start({ depsOver: { judgeEncounter: async () => { await g.p; const f = fakeDeps(); return f.deps.judgeEncounter({}); } } });
     try {
@@ -357,7 +360,7 @@ describe('5. races & misuse', () => {
 });
 
 describe('6. sweeper', () => {
-  test('expired session mid-job: sweep deletes it, job does not resurrect report', async () => {
+  test('expired session mid-job: sweeper must NOT delete a processing/live job (CR-07); job publishes done', async () => {
     const g = gate(); let entered = false;
     const s = await start({ depsOver: { judgeEncounter: async () => { entered = true; await g.p; return {
       bluff_score: 10, verdict: 'credible', confidence: 0.9, access: 'granted', band: 'granted_strong', review_line: 'In.',
@@ -371,10 +374,12 @@ describe('6. sweeper', () => {
       assert.ok(entered);
       await sleep(200);
       await s.app.sweepNow();
+      // CR-07: the live processing session survives the sweep…
+      assert.notEqual(s.q('SELECT * FROM sessions WHERE id=?', id), undefined, 'sweeper deleted a live processing session');
       g.release(); await sleep(400);
-      assert.equal(s.q('SELECT * FROM sessions WHERE id=?', id), undefined);
-      assert.equal(s.qa("SELECT * FROM reports WHERE session_id=?", id).length, 0);
-      assert.deepEqual(s.files(), [].filter(() => false).length ? s.files() : s.files()); // files checked below
+      // …and its job publishes the verdict instead of discarding it.
+      assert.equal((await s.result(id)).json?.status, 'done');
+      assert.equal(s.qa("SELECT * FROM reports WHERE session_id=?", id).length, 1);
       assert.deepEqual(s.files(), []);
     } finally { g.release(); await s.close(); }
   });
@@ -445,7 +450,7 @@ describe('7. concurrency=1 FIFO + close drains', () => {
 });
 
 describe('8. restart recovery', () => {
-  test('in-flight processing session after restart must not poll forever (desired: terminal error/done)', { todo: 'BUG: no startup recovery for processing sessions (server/game/db.js initGameDb, server/game/routes.js sweepNow)' }, async () => {
+  test('in-flight processing session after restart must not poll forever (BUG-04)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'chaos-restart-'));
     const dbPath = join(dir, 'chaos.sqlite');
     const g = gate();
@@ -509,7 +514,7 @@ describe('9. hostile uploads (real saveBody)', () => {
       assert.equal((await fetch(s.app.url + '/api/health')).status, 200);
     } finally { await s.close(); }
   });
-  test('more bytes than declared / oversized body -> 413, no leak', { todo: 'BUG-02: real server/media/store.js saveBody throws plain Error{status,code} (store.js:51-56); topic/submit routes rethrow it but sendError only maps ApiError -> 413/415/400 become 500 in production wiring (server/rules/http.js:30-40; routes.js saveBody catch). Fix: wrap in ApiError in routes or teach sendError shaped errors' }, async () => {
+  test('more bytes than declared / oversized body -> 413, no leak (BUG-02)', async () => {
     const s = await start({ depsOver: { realSaveBody: true }, serverOpts: { maxClipBytes: 1024 } });
     try {
       const id = await s.makeSession();

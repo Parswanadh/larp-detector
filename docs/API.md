@@ -56,8 +56,8 @@ DELETE /api/sessions/:id                        -> 204 (discard; idempotent)
    `202 {status:"processing"}`. Show the judgment animation (`script.thinking` /
    `judging_lines`) and start polling.
 5. **Result.** `GET /api/sessions/:id/result` (poll with backoff, see client). Responses:
-   `200 {status:"processing"}` while judging (~6–9 s on the mock; measured ≈ 9–12 s real),
-    or — defensively, if a session is `done` but its report row is missing — `200 {status:"processing"}` again,
+   `200 {status:"processing", stage:"queued"|"transcribing"|"judging", queue_position?}` while judging
+    (~6–9 s on the mock; measured ≈ 9–12 s real; `queue_position` is 1-based and present only while queued),
    `200 {status:"done", access:"granted"|"denied", review_line, highlights[]}` when finished
    (`highlights` has 0–3 short strings), or `200 {status:"error", message}` if judging failed.
    `Cache-Control: no-store` is sent on **all** `/api/*` responses, not only result. Show `review_line` as the bouncer's verdict;
@@ -196,9 +196,11 @@ The example client throws
 | `payload_too_large` | 413 | Clip > 25 MiB | Tell the player the clip was too long, return to recording with a shorter cap. (Should not happen at 1 Mbps / 2 min.) |
 | `unsupported_media_type` | 415 | `Content-Type` not in the allowed list | Fallback bug: check the mime fallback chain; retry with `video/webm` blob type. Show a friendly error meanwhile. |
 | `no_speech` | 422 | Topic clip had < 1 intelligible word (mock: < 1 KB) | Re-ask the topic on screen (“didn't catch that — say your topic again”) and let them re-record clip 1. Session is still usable. |
-| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP on `scenarios/random` + all `sessions` routes incl. DELETE; **not** `/api/health`, not admin) | Back off, honour `Retry-After`; lookup failures here are a bug — you are polling far too fast. Behind the tunnel the bucket key is `CF-Connecting-IP` (trusted only from loopback). |
+| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP general on `scenarios/random` + `sessions` routes excl. result; 20/min/IP on `topic`/`submit`; result polling has its own 600/min/IP bucket; **not** `/api/health`, not admin) | Back off, honour `Retry-After`. Behind the tunnel the bucket key is `CF-Connecting-IP` (trusted only from loopback). |
 | `gone` | 410 | Session expired and was swept (some paths) | Same as `not_found`: play-again state. |
-| `ai_unavailable` | 503 | AI/deps not configured (topic/submit; clip validated first, then deleted) | "Judging unavailable — try again later"; do not loop-retry uploads. Check health `ai_configured`. |
+| `ai_unavailable` | 503 | AI/deps not configured or upstream unavailable (topic/submit; clip validated first, then deleted) | "Judging unavailable — try again later"; do not loop-retry uploads. Check health `ai_configured`. |
+| `timeout` | 504 | Topic step exceeded its deadline (`STEP_TIMEOUT_MS`) | "Took too long — try again"; re-record/retry the topic upload once. |
+| `busy` | 503 | Judging queue full/closed on submit (session stays `topic_done`) | Ask the player to try submitting again shortly; do not discard the session. |
 | `internal_error` | 500 | Unexpected server error | Play-again state; log status/code (no key/transcript is logged server-side). |
 | `unauthorized` | 401 | Admin-only route hit without/with wrong token. Body is **exactly** `{"error":"unauthorized"}` (no `message`/`details`) + `WWW-Authenticate: Bearer` | Frontend bug (public routes need no token). Log and show play-again. |
 | — (judging) | 200 `{status:"error"}` | Judging failed server-side | Show `message` (“Judging failed, please play again”) with a Replay button. Not an HTTP error — `pollResult` throws it as `judging_failed`. |

@@ -58,7 +58,13 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `CLAIMS_EXTRACT_EFFORT` | `low` | Claim extraction effort (`server/claims/index.js`). `none` was tested and rejected (missed "100% accuracy" claims). |
 | `CORS_ORIGINS` | unset → `*` behaviour | Comma list of allowed frontend origins (`server/game/routes.js`). Set to the real frontend origin before sharing a tunnel URL. |
 | `MAX_CLIP_BYTES` | `26214400` (25 MiB) | Per-clip upload cap (server + mock). |
-| `JOB_CONCURRENCY` | `2` | Parallel judging jobs (`server/game/pipeline.js`). |
+| `JOB_CONCURRENCY` | `4` | Parallel judging jobs (`server/game/pipeline.js`). Load-tested: 4 ≈ 2× the throughput of 2. |
+| `JOB_QUEUE_MAX` | `20` | Max queued+running judging jobs before submit answers `503 busy`. |
+| `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
+| `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
+| `RESULT_RATE_LIMIT_PER_MIN` | `600` | `GET /api/sessions/:id/result` polling bucket per IP per minute (its own bucket, separate from the general limit). |
+| `STEP_TIMEOUT_MS` | `45000` | Per-step deadline for extract/transcribe/topic-extraction/judge; a hung step can never pin a queue slot or request. |
+| `JOB_TIMEOUT_MS` | `120000` | Overall judging-job deadline (checked between steps and before publishing). |
 | `REPORT_RETENTION_DAYS` | `30` | Transcript/report retention before the sweeper deletes them. |
 | `SKIP_CHECK` | unset | `ops/start.sh` only: `1` skips preflight (not recommended). |
 | `MOCK_FAST` | unset | Mock only: `1` → 50 ms mock delays (`mock/game-mock.mjs`). |
@@ -140,7 +146,7 @@ node ops/check-env.mjs --allow-missing-openai   # preflight (read-only; --json f
 | `ffmpeg` errors / judging `error` results | Install ffmpeg and ensure it's on `PATH`; check the server log (keys/transcripts are never logged). |
 | 401s / `ai_configured:false` despite a correct key file | A stale `OPENAI_API_KEY` in your shell env shadows `secrets/openai_api_key` (env wins). Run `env -u OPENAI_API_KEY OPENAI_API_KEY_FILE=… npm start` (or via `ops/start.sh` after `env -u`). Verify without printing the key: `node ops/check-env.mjs` (length + `sk-` prefix only). |
 | Quick tunnel 404s / wrong app answers | You ran bare `cloudflared tunnel --url` and it loaded `~/.cloudflared` (a named tunnel's config). Stop *your* connector only and use `bash ops/tunnel-quick.sh` (isolated `HOME`). |
-| `429 rate_limited` behind a tunnel | Behind Cloudflare the per-IP key is `CF-Connecting-IP` (trusted only from loopback peers). 120/min/IP on public game routes; not health/admin. |
+| `429 rate_limited` behind a tunnel | Behind Cloudflare the per-IP key is `CF-Connecting-IP` (trusted only from loopback peers). 120/min/IP general (`RATE_LIMIT_PER_MIN`), 20/min/IP on `topic`/`submit` (`EXPENSIVE_RATE_LIMIT`), 600/min/IP on result polling (`RESULT_RATE_LIMIT_PER_MIN`); not health/admin. Raise the expensive limit for a venue NAT. |
 | Judge feels slow (>10 s) | Measured ≈ 9–12 s typical; spikes happened pre-fix. Keep `RULES_REASONING_EFFORT=low` / `CLAIMS_EXTRACT_EFFORT=low`; check `data/logs/server.log` (timings in reports). |
 | Tunnel URL changes every run | That's quick-tunnel behaviour — switch to a named tunnel for a stable domain. |
 | Port already in use | Pick another `PORT` (mock default 8794 vs backend 8787 avoids the common clash). |

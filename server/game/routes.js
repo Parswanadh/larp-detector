@@ -9,7 +9,7 @@ import { transaction, nowIso } from '../db.js';
 import { getScenario, getThreshold, publicScenario, rowToScenario, setThreshold } from './db.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
-  extractTopicPhrase, pickBandLocal, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, wordCount } from './pipeline.js';
+  extractTopicPhrase, pickBandLocal, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 
 const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
 const isObj = v => v!==null && typeof v==='object' && !Array.isArray(v);
@@ -108,13 +108,20 @@ function validateScenarioObject(body, {partial=false, existing=null}={}) {
 export function createGameHandler(opts={}) {
   const { db, adminToken, ai=null, deps={}, mediaDir, rulesService=null } = opts;
   const maxClipBytes = opts.maxClipBytes ?? (Number(process.env.MAX_CLIP_BYTES)||25*1024*1024);
-  const concurrency = opts.jobConcurrency ?? (Number(process.env.JOB_CONCURRENCY)||2);
+  const concurrency = opts.jobConcurrency ?? (Number(process.env.JOB_CONCURRENCY)||4);
   const sessionTtlMs = opts.sessionTtlMs ?? 30*60*1000;
+  const stepTimeoutMs = opts.stepTimeoutMs ?? (Number(process.env.STEP_TIMEOUT_MS)||45000);
+  const jobTimeoutMs = opts.jobTimeoutMs ?? (Number(process.env.JOB_TIMEOUT_MS)||120000);
   const retentionDays = opts.reportRetentionDays ?? (Number(process.env.REPORT_RETENTION_DAYS)||30);
   const corsOrigins = opts.corsOrigins ?? process.env.CORS_ORIGINS ?? '';
   const resolver = createDepResolver(deps);
-  const limiter = new RateLimiter(opts.rateLimit || {});
+  const jobStage = new Map(); // sessionId -> 'transcribing'|'judging' (live jobs only)
+  const limiter = new RateLimiter(opts.rateLimit || { limit: Number(process.env.RATE_LIMIT_PER_MIN)||120, windowMs: 60_000 });
   limiter.start(opts.rateLimitPruneMs || 60000);
+  // Result polling gets its OWN generous bucket (load finding 3: many players
+  // behind one venue NAT IP must not be throttled by the general bucket).
+  const pollLimiter = new RateLimiter(opts.resultRateLimit || opts.pollRateLimit || { limit: Number(process.env.RESULT_RATE_LIMIT_PER_MIN)||600, windowMs: 60_000 });
+  pollLimiter.start(opts.rateLimitPruneMs || 60000);
   // Tighter bucket for the expensive routes (transcription + AI judging):
   // the general 120/min stays for cheap reads (result polling etc.).
   // Default 20/min/IP (tighter than the general 120; set EXPENSIVE_RATE_LIMIT=10 in production).
@@ -130,12 +137,30 @@ export function createGameHandler(opts={}) {
   // Media/store layers throw plain status+code errors (not ApiError); convert so
   // sendError preserves the contract code (413/415/422) instead of a generic 500,
   // and never leak server paths (stat/ffmpeg messages) to clients.
+  const GENERIC_BY_CODE = {
+    payload_too_large: 'Clip too large',
+    unsupported_media_type: 'Unsupported media type',
+    validation_failed: 'Invalid clip',
+    no_audio: 'Input contains no audio',
+    bad_media: 'Input is not readable media',
+    too_long: 'Media too long',
+    no_speech: 'No intelligible speech detected',
+    timeout: 'Request timed out, please try again',
+    busy: 'Server busy, please try again',
+    internal_error: 'Internal server error',
+  };
   const toApiError = (e) => {
     if (e instanceof ApiError) return e;
     if (e && typeof e.status === 'number' && typeof e.code === 'string') {
-      let msg = e.code === 'bad_media' ? 'Input is not readable media' : String(e.message || 'Request failed');
-      msg = msg.split(mediaRoot).join('').split(process.cwd()).join('').replace(/\s+/g, ' ').trim().slice(0, 200);
-      return new ApiError(e.status, e.code, msg || 'Request failed', e.details);
+      // Whitelisted contract codes keep their status/code but with a generic
+      // per-code message (never forward upstream/ffmpeg text: it can carry
+      // paths or secrets). Any other shaped error (e.g. an upstream AI
+      // AiError) collapses to a generic 503 instead of leaking through.
+      const generic = GENERIC_BY_CODE[e.code];
+      if (generic) return new ApiError(e.status, e.code, generic, e.code === 'validation_failed' ? e.details : undefined);
+      // Server misconfiguration (e.g. ffmpeg_missing): generic 500, no binary/path leak.
+      if (e.status >= 500) return new ApiError(500, 'internal_error', 'Internal server error');
+      return new ApiError(503, 'ai_unavailable', 'AI service unavailable');
     }
     return null;
   };
@@ -167,14 +192,26 @@ export function createGameHandler(opts={}) {
     await removeSessionFiles(row);
     db.prepare('DELETE FROM sessions WHERE id=?').run(id);
   }
+  // Restart recovery (CR-03/BUG-04): a job that was in flight when the process
+  // died will never finish. Mark every leftover `processing` session terminal
+  // `error` at startup and delete its temp files, so polling never spins forever.
+  try {
+    const stuck = db.prepare("SELECT * FROM sessions WHERE status='processing'").all();
+    if (stuck.length) {
+      db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE status='processing'").run(GENERIC_ERROR, nowIso());
+      console.log(`[game] recovered ${stuck.length} interrupted session(s) on startup`);
+      for (const row of stuck) removeSessionFiles(row).catch(() => {});
+    }
+  } catch {}
   function requireSession(id, {forRequest=true}={}) {
     const row=getSessionRow(id);
     if(!row) throw notFound('Session not found');
     const expired = new Date(row.expires_at).getTime() <= Date.now();
-    const unfinished = !['done','error'].includes(row.status);
+    // CR-07: never expire a `processing` session — its job is live (claimed at
+    // submit, expires_at extended then) and must be allowed to publish a verdict.
+    const unfinished = !['done','error','processing'].includes(row.status);
     if(forRequest && expired && unfinished){
-      // delete then gone (async file cleanup fire-and-forget handled by caller? do sync-ish here via promise)
-      removeSessionFiles(row).finally(()=>{ try{db.prepare('DELETE FROM sessions WHERE id=?').run(id);}catch{} });
+      removeSessionFiles(row).catch(()=>{}).finally(()=>{ try{db.prepare('DELETE FROM sessions WHERE id=?').run(id);}catch{} });
       throw new ApiError(410,'gone','Session expired');
     }
     return row;
@@ -208,6 +245,8 @@ export function createGameHandler(opts={}) {
     const row0=getSessionRow(sessionId); if(!row0) return;
     const t0=Date.now(); let timings={extract:0,transcribe:0,claims:0,rules:0,total:0};
     let rawPath=row0.larp_clip_path; let extractedPath=null;
+    jobStage.set(sessionId,'transcribing');
+    const checkJobDeadline = () => { if (jobTimeoutMs && Date.now()-t0 > jobTimeoutMs) { const e=new Error('job timed out'); e.code='timeout'; e.status=504; throw e; } };
     const removeFile = await resolver.resolve('removeFile').catch(()=>removeFileLocal);
     try {
       if(!aiConfigured()) throw aiUnavailable();
@@ -221,17 +260,20 @@ export function createGameHandler(opts={}) {
       await mkdir(mediaRoot,{recursive:true,mode:0o700});
       extractedPath = join(mediaRoot, `${randomBytes(8).toString('hex')}.ogg`);
       let te=Date.now();
-      const ex = await extractAudio(rawPath, extractedPath);
+      const ex = await withTimeout(extractAudio(rawPath, extractedPath), stepTimeoutMs, 'extractAudio');
       timings.extract=Date.now()-te;
       const audioPath = ex?.path || extractedPath;
       if(audioPath && audioPath!==extractedPath) extractedPath=audioPath;
+      checkJobDeadline();
       te=Date.now();
-      const tr = await transcribeClip({ai, filePath: audioPath});
+      const tr = await withTimeout(transcribeClip({ai, filePath: audioPath}), stepTimeoutMs, 'transcribeClip');
       timings.transcribe=Date.now()-te;
       const transcript = String(tr?.text ?? '');
       const rubric = activeRubricForSession(row);
+      checkJobDeadline();
+      jobStage.set(sessionId,'judging');
       const tj=Date.now();
-      const judged = await judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models});
+      const judged = await withTimeout(judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models}), stepTimeoutMs, 'judgeEncounter');
       const judgeMs=Date.now()-tj;
       timings.claims = judged?.timings_ms?.claims ?? judged?.timings_ms?.verify ?? 0;
       timings.rules = judged?.timings_ms?.rules ?? judgeMs;
@@ -264,8 +306,15 @@ export function createGameHandler(opts={}) {
         timings_ms: timings,
         usage: judged?.usage || {calls:0,input_tokens:0,output_tokens:0,audio_seconds:0},
       };
+      checkJobDeadline();
+      // Cleanup-then-publish (load bug 4): delete the audio files BEFORE the
+      // transaction flips status to `done`, so a `done` result never coexists
+      // with lingering clip files.
+      if(rawPath) try{await removeFile(rawPath);}catch{}
+      if(extractedPath && extractedPath!==rawPath) try{await removeFile(extractedPath);}catch{}
       transaction(db,()=>{
         const cur=getSessionRow(sessionId); if(!cur) throw notFound('Session gone');
+        db.prepare('DELETE FROM claim_checks WHERE session_id=?').run(sessionId);
         db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId,'larp',transcript);
         const insC=db.prepare(`INSERT INTO claim_checks(session_id,claim_id,claim,quote,type,verdict,confidence,correction,rationale,model,escalated) VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
         for(const c of report.claim_checks){
@@ -279,6 +328,7 @@ export function createGameHandler(opts={}) {
     } catch(err) {
       try{ db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE id=?").run(GENERIC_ERROR, nowIso(), sessionId); }catch{}
     } finally {
+      jobStage.delete(sessionId);
       if(rawPath) try{await removeFile(rawPath);}catch{}
       if(extractedPath && extractedPath!==rawPath) try{await removeFile(extractedPath);}catch{}
     }
@@ -287,12 +337,20 @@ export function createGameHandler(opts={}) {
 
   async function sweepNow() {
     const now=new Date();
-    // expired unfinished
-    const rows=db.prepare('SELECT * FROM sessions').all();
+    // Expired deletable sessions (CR-07/CR-11): never `processing` or queued/
+    // running jobs; `error` sessions past expiry are deleted too (transcripts
+    // cascade). Targeted query instead of a full-table scan every minute.
+    let rows=[];
+    try { rows=db.prepare("SELECT * FROM sessions WHERE expires_at < ? AND status IN ('created','topic_done','error')").all(now.toISOString()); } catch {}
     for(const r of rows){
-      const expired=new Date(r.expires_at).getTime()<=now.getTime();
-      if(expired && !['done','error'].includes(r.status)) await deleteSessionRow(r.id);
+      if (queue.has(r.id)) continue;
+      await deleteSessionRow(r.id);
     }
+    // CR-06 orphans: `done` sessions past expiry whose report row is gone.
+    try {
+      const orphans=db.prepare("SELECT s.id FROM sessions s WHERE s.status='done' AND s.expires_at < ? AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.session_id=s.id)").all(now.toISOString());
+      for(const o of orphans) await deleteSessionRow(o.id);
+    } catch {}
     // old reports
     const cutoff=new Date(now.getTime()-retentionDays*24*3600*1000).toISOString();
     try{
@@ -311,7 +369,7 @@ export function createGameHandler(opts={}) {
   sweepTimer.unref?.();
 
   async function close(){
-    clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop();
+    clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop(); pollLimiter.stop();
     await queue.close(5000).catch(()=>{});
   }
 
@@ -341,7 +399,10 @@ export function createGameHandler(opts={}) {
     // public sessions
     if(rest[0]==='sessions'){
       setCors(req,res,true);
-      const rl=limiter.check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+      // GET .../result polling uses its own generous bucket (load finding 3);
+      // every other sessions route stays on the tight general bucket.
+      const isResultPoll = method==='GET' && rest.length===3 && rest[2]==='result';
+      const rl=(isResultPoll ? pollLimiter : limiter).check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
       if(rest.length===1 && method==='POST'){
         const body=await readJsonOptional(req);
         for(const k of Object.keys(body)) if(k!=='scenario_id') throw bad([{field:k,message:'unknown field'}]);
@@ -370,10 +431,20 @@ export function createGameHandler(opts={}) {
             res.setHeader('Cache-Control','no-store');
             return sendJson(res,200,{status:'done',access:rep.access,review_line:rep.review_line,highlights:rj.highlights||[]});
           }
-          return sendJson(res,200,{status:'processing'});
+          // CR-06: done but its report row is gone — never claim `processing` forever.
+          throw notFound('Session not found');
         }
         if(row.status==='error') return sendJson(res,200,{status:'error',message:GENERIC_ERROR});
-        return sendJson(res,200,{status:'processing'});
+        const body={status:'processing'};
+        if(row.status==='processing'){
+          // Additive progress fields (load finding 2): stage always present
+          // while processing; queue_position (1-based) only while queued.
+          const pos=queue.positionOf(row.id);
+          if(pos!=null){ body.stage='queued'; body.queue_position=pos; }
+          else if(queue.has(row.id)) body.stage=jobStage.get(row.id)||'transcribing';
+          else body.stage='queued';
+        }
+        return sendJson(res,200,body);
       }
       if(rest.length===3 && rest[2]==='topic' && method==='POST'){
         const erl=await checkExpensive(req);
@@ -385,7 +456,7 @@ export function createGameHandler(opts={}) {
         const saveBody=await resolver.resolve('saveBody');
         let saved;
         try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
-        catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         let extractedPath=null;
         try{
@@ -395,9 +466,9 @@ export function createGameHandler(opts={}) {
           const models=await resolveModels(deps.models||opts.models);
           await mkdir(mediaRoot,{recursive:true,mode:0o700});
           extractedPath=join(mediaRoot,`${randomBytes(8).toString('hex')}.ogg`);
-          const ex=await extractAudio(filePath,extractedPath);
+          const ex=await withTimeout(extractAudio(filePath,extractedPath), stepTimeoutMs, 'extractAudio');
           const audioPath=ex?.path||extractedPath; if(audioPath!==extractedPath) extractedPath=audioPath;
-          const tr=await transcribeClip({ai,filePath:audioPath});
+          const tr=await withTimeout(transcribeClip({ai,filePath:audioPath}), stepTimeoutMs, 'transcribeClip');
           const transcript=String(tr?.text??'');
           const wc = typeof tr?.word_count==='number' ? Math.min(tr.word_count, wordCount(transcript)||tr.word_count) : wordCount(transcript);
           // fewer than 1 intelligible word: text empty/whitespace => wc 0. If transcript has words use wordCount.
@@ -405,14 +476,17 @@ export function createGameHandler(opts={}) {
           if(effectiveWc<1) throw new ApiError(422,'no_speech','No intelligible speech detected');
           let sanitizeTopic=deps.sanitizeTopic;
           if(!sanitizeTopic){ try{sanitizeTopic=await resolver.resolve('sanitizeTopic');}catch{sanitizeTopic=sanitizeTopicLocal;} }
-          const topic=await extractTopicPhrase({ai,transcript,models,sanitizeTopic});
+          const topic=await withTimeout(extractTopicPhrase({ai,transcript,models,sanitizeTopic}), stepTimeoutMs, 'topic extraction');
           if(!topic) throw new ApiError(422,'no_speech','No intelligible speech detected');
           const scenario=getScenario(db,row.scenario_id);
           const startLarp=scenario?.script?.start_larp||'Alright, start LARPing about {topic}. Convince me.';
           const bouncer_line=startLarp.split('{topic}').join(topic).replace(/\s+/g,' ').trim().slice(0,240);
+          // CR-04: commit only if the session is still created/topic_done — a
+          // topic landing after submit must never rewind processing/done/error.
           transaction(db,()=>{
+            const upd=db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=? AND status IN ('created','topic_done')").run(topic,nowIso(),sessionId);
+            if(upd.changes===0) throw new ApiError(409,'already_submitted','Session already submitted');
             db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId,'topic',transcript);
-            db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=?").run(topic,nowIso(),sessionId);
           });
           return sendJson(res,200,{topic,bouncer_line});
         } catch(e) {
@@ -426,28 +500,41 @@ export function createGameHandler(opts={}) {
       if(rest.length===3 && rest[2]==='submit' && method==='POST'){
         const erl=await checkExpensive(req);
         if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
-        if(queue.pending >= queue.maxPending){ await drainRaw(req).catch(()=>{}); throw new ApiError(503,'busy','Server busy, please try again'); }
         const sessionId=rest[1];
         const row=requireSession(sessionId);
         if(row.status==='created'||!row.topic){ await drainRaw(req); throw new ApiError(409,'topic_required','Topic is required before submitting'); }
         if(['processing','done','error'].includes(row.status)){ await drainRaw(req); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        // BUG-01/CR-05: claim the session ATOMICALLY before any await
+        // (saveBody), extending expiry for the live job (CR-07). Exactly one
+        // of N parallel submits sees changes===1; the rest get 409.
+        const claimExp=new Date(Date.now()+sessionTtlMs).toISOString();
+        const claim=db.prepare("UPDATE sessions SET status='processing', expires_at=?, updated_at=? WHERE id=? AND status='topic_done'").run(claimExp,nowIso(),sessionId);
+        if(claim.changes===0){ await drainRaw(req).catch(()=>{}); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        const rollbackClaim=()=>{ try{ db.prepare("UPDATE sessions SET status='topic_done', larp_clip_path=NULL, updated_at=? WHERE id=? AND status='processing'").run(nowIso(),sessionId); }catch{} };
         const saveBody=await resolver.resolve('saveBody');
         let saved;
         try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
-        catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        catch(e){ rollbackClaim(); const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         if(!aiConfigured()){
           const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
           if(filePath) try{await removeFile(filePath);}catch{}
+          rollbackClaim();
           throw aiUnavailable();
         }
-        db.prepare("UPDATE sessions SET status='processing', larp_clip_path=?, updated_at=? WHERE id=?").run(filePath,nowIso(),sessionId);
-        const {accepted}=queue.tryEnqueue(sessionId);
-        if(!accepted){
-          // Lost the race for queue capacity: clean up and restore topic_done so the player can retry.
+        const pathUpd=db.prepare("UPDATE sessions SET larp_clip_path=?, updated_at=? WHERE id=? AND status='processing'").run(filePath,nowIso(),sessionId);
+        if(pathUpd.changes===0){
           const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
           if(filePath) try{await removeFile(filePath);}catch{}
-          try{ db.prepare("UPDATE sessions SET status='topic_done', larp_clip_path=NULL, updated_at=? WHERE id=?").run(nowIso(),sessionId); }catch{}
+          throw new ApiError(409,'already_submitted','Session already submitted');
+        }
+        let accepted=false;
+        try{ ({accepted}=queue.tryEnqueue(sessionId)); }catch{ accepted=false; }
+        if(!accepted){
+          // Queue full or closed (CR-09): clean up and restore topic_done so the player can retry.
+          const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+          if(filePath) try{await removeFile(filePath);}catch{}
+          rollbackClaim();
           throw new ApiError(503,'busy','Server busy, please try again');
         }
         return sendJson(res,202,{status:'processing'});
@@ -522,10 +609,22 @@ export function createGameHandler(opts={}) {
             if(!/^\d+$/.test(raw)) throw bad([{field:'limit',message:'must be an integer 1-200'}]);
             limit=Number(raw); if(limit<1||limit>200) throw bad([{field:'limit',message:'must be 1-200'}]);
           }
-          let before=null;
-          if(url.searchParams.has('before')){ before=url.searchParams.get('before'); if(Number.isNaN(Date.parse(before))) throw bad([{field:'before',message:'must be an ISO date'}]); }
+          let before=null, beforeId=null;
+          if(url.searchParams.has('before')){
+            // Accept `<ISO>` (legacy) or `<ISO>|<session_id>` composite cursor
+            // so rows sharing a created_at are never skipped between pages.
+            // Normalise through Date so offsets compare correctly (CR-15).
+            const raw=url.searchParams.get('before');
+            const bar=raw.indexOf('|');
+            const datePart=bar>=0?raw.slice(0,bar):raw;
+            if(bar>=0){ beforeId=raw.slice(bar+1); if(!/^[A-Za-z0-9_-]+$/.test(beforeId)) throw bad([{field:'before',message:'must be an ISO date or ISO|session_id cursor'}]); }
+            const t=Date.parse(datePart);
+            if(Number.isNaN(t)) throw bad([{field:'before',message:'must be an ISO date'}]);
+            before=new Date(t).toISOString();
+          }
           let rows;
-          if(before) rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports WHERE created_at < ? ORDER BY created_at DESC, session_id DESC LIMIT ?').all(before,limit);
+          if(before && beforeId) rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports WHERE (created_at < ? OR (created_at = ? AND session_id < ?)) ORDER BY created_at DESC, session_id DESC LIMIT ?').all(before,before,beforeId,limit);
+          else if(before) rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports WHERE created_at < ? ORDER BY created_at DESC, session_id DESC LIMIT ?').all(before,limit);
           else rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports ORDER BY created_at DESC, session_id DESC LIMIT ?').all(limit);
           return sendJson(res,200,rows);
         }
@@ -545,6 +644,6 @@ export function createGameHandler(opts={}) {
     }
     return false;
   }
-  return {handle, close, sweepNow, queue, limiter, expensiveLimiter};
+  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter};
 }
 export { validateScenarioObject };

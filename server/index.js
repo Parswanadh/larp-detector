@@ -24,6 +24,8 @@ export async function createServer(opts = {}) {
   const game = createGameHandler({ db, adminToken, ai, deps, mediaDir, rulesService: api.service,
     maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: opts.corsOrigins,
     rateLimit: opts.rateLimit, expensiveRateLimit: opts.expensiveRateLimit, expensiveLimit: opts.expensiveLimit,
+    resultRateLimit: opts.resultRateLimit, pollRateLimit: opts.pollRateLimit,
+    stepTimeoutMs: opts.stepTimeoutMs, jobTimeoutMs: opts.jobTimeoutMs,
     jobQueueMax: opts.jobQueueMax, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
     reportRetentionDays: opts.reportRetentionDays, models: opts.models });
 
@@ -80,6 +82,10 @@ const isMain = (() => {
 })();
 
 if (isMain) {
+  // Never crash on a stray rejection; log name/code only (never messages/secrets).
+  process.on('unhandledRejection', (err) => {
+    try { console.error(`[server] unhandled rejection (${err?.name || 'Error'}${err?.code ? ':' + err.code : ''})`); } catch {}
+  });
   try {
     const port = Number(process.env.PORT ?? 8787);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid PORT '${process.env.PORT}'`);

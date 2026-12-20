@@ -64,11 +64,11 @@ test('sanitizeTopic must not split a surrogate pair at the 60-char cap (CR-13)',
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s), false);
 });
 
-test('pipeline sanitizeTopicLocal must strip {topic} braces like decide.sanitizeTopic (CR-13)', { todo: 'CR-13 two divergent sanitizers; local keeps braces' }, () => {
+test('pipeline sanitizeTopicLocal must strip {topic} braces like decide.sanitizeTopic (CR-13)', () => {
   assert.equal(sanitizeTopicLocal('{topic} is great').includes('{'), false);
 });
 
-test('wordCount: emoji/punctuation-only clip is not speech (CR-19)', { todo: 'CR-19 wordCount counts any non-space token' }, () => {
+test('wordCount: emoji/punctuation-only clip is not speech (CR-19)', () => {
   assert.equal(wordCount('😀 😀'), 0);
 });
 
@@ -144,7 +144,7 @@ test('sequential second submit -> 409 already_submitted (correct today)', async 
   } finally { await s.close(); }
 });
 
-test('concurrent double submit: exactly one 202, one judging, one claim row (CR-05)', { todo: 'CR-05 submit check-then-await-then-unconditional UPDATE race' }, async () => {
+test('concurrent double submit: exactly one 202, one judging, one claim row (CR-05)', async () => {
   let judgeCalls = 0;
   const claim = { id: 'c1', claim: 'x', quote: 'x', type: 'world_fact', verdict: 'contradicted', confidence: 0.9, correction: '', rationale: 'r', model: 'm', escalated: false };
   const s = await start({ judgeResult: async () => { judgeCalls++; await sleep(120); return { bluff_score: 80, verdict: 'likely_larping', confidence: 0.9, access: 'denied', band: 'denied_hard', review_line: 'out', highlights: [], summary: 's', rule_scores: [], not_evaluated: [], claim_checks: [claim], injection: { detected: false, matches: [] } }; } });
@@ -162,7 +162,7 @@ test('concurrent double submit: exactly one 202, one judging, one claim row (CR-
   } finally { await s.close(); }
 });
 
-test('topic finishing after submit must not rewind done -> topic_done (CR-04)', { todo: 'CR-04 topic transaction unconditionally sets status=topic_done' }, async () => {
+test('topic finishing after submit must not rewind done -> topic_done (CR-04)', async () => {
   const over = {
     transcribeClip: async ({ filePath }) => { const text = readFileSync(filePath, 'utf8'); if (text.includes('TOPIC2')) await sleep(400); return { text, word_count: text.trim().split(/\s+/).length, latency_ms: 1 }; },
     judgeResult: judgeOk(60),
@@ -181,7 +181,7 @@ test('topic finishing after submit must not rewind done -> topic_done (CR-04)', 
   } finally { await s.close(); }
 });
 
-test('sweeper must not expire a session whose job is running (CR-07)', { todo: 'CR-07 sweepNow deletes processing sessions; verdict lost as 404' }, async () => {
+test('sweeper must not expire a session whose job is running (CR-07)', async () => {
   const s = await start({ judgeResult: judgeOk(500) }, { sessionTtlMs: 250 });
   try {
     const id = await newSession(s);
@@ -194,7 +194,7 @@ test('sweeper must not expire a session whose job is running (CR-07)', { todo: '
   } finally { await s.close(); }
 });
 
-test('restart: sessions left processing are recovered, not stuck (CR-03)', { todo: 'CR-03 no startup recovery/re-enqueue of processing sessions' }, async () => {
+test('restart: sessions left processing are recovered, not stuck (CR-03)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'larp-db-'));
   const dbPath = join(dir, 't.sqlite');
   const s1 = await start({}, {}, dbPath);
@@ -209,7 +209,7 @@ test('restart: sessions left processing are recovered, not stuck (CR-03)', { tod
   } finally { await s2.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('result after admin deletes the report must not say processing forever (CR-06)', { todo: 'CR-06 done-without-report returns processing and never expires' }, async () => {
+test('result after admin deletes the report must not say processing forever (CR-06)', async () => {
   const s = await start({ judgeResult: judgeOk(0) });
   try {
     const id = await newSession(s);
@@ -222,7 +222,7 @@ test('result after admin deletes the report must not say processing forever (CR-
   } finally { await s.close(); }
 });
 
-test('sweeper eventually removes expired error sessions + transcripts (CR-11)', { todo: 'CR-11 error sessions excluded from both sweep branches, kept forever' }, async () => {
+test('sweeper eventually removes expired error sessions + transcripts (CR-11)', async () => {
   const s = await start({}, { sessionTtlMs: 100 });
   try {
     const id = await newSession(s);
