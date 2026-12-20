@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "locale": "en",
+    "status": "source",
+    "reviewer": "hof-privacy"
+  },
+  "door": {
+    "title": "At the door",
+    "ask_name_prompt": "Quick one before we start: what name should the bouncer use?",
+    "name_placeholder": "Your name or a nickname",
+    "name_hint": "Use any name you like. A nickname is fine.",
+    "confirm_name_question": "Is {name} right?",
+    "confirm_name_yes": "Yes, that's me",
+    "confirm_name_edit": "Edit it",
+    "name_heard_low_confidence": "That was hard to hear. Please type your name.",
+    "camera_consent_line": "Smile for the door camera — the picture stays on your device unless you choose to post it",
+    "camera_prompt": "Ready? We will take one photo. Nothing is posted yet.",
+    "camera_retake": "Retake",
+    "camera_looks_good": "Looks good",
+    "camera_skip": "Skip photo",
+    "camera_no_camera": "No camera found. You can play with a cartoon avatar instead.",
+    "camera_denied": "Camera access was blocked. No photo was taken. You can use an avatar.",
+    "avatar_note": "No photo? No problem. We will make a cartoon avatar from your name.",
+    "photo_only_you": "Only you in the shot, please — ask friends to step out of frame."
+  },
+  "wall": {
+    "title": "Make the Wall",
+    "preview_heading": "Here is how you will look on the Hall of Fame",
+    "consent_display": "Show my name and score on the public Hall of Fame",
+    "consent_photo": "Also show my photo",
+    "consent_age18": "I am 18 or older",
+    "consent_age18_photo_hint": "Needed only if you tick “Also show my photo”.",
+    "plain_storage_statement": "Your name, score and review line are shown in public. A photo, if you choose one, is stored on this venue's server and shown in public until you delete it or 180 days pass. Delete any time with your manage link.",
+    "image_mod_on_notice": "Photo safety check is on: if you post a photo, it is sent to a third-party AI provider to check it is safe. It is not used to identify you.",
+    "image_mod_on_consent_photo": "Also show my photo — I understand it will be sent to a third-party AI provider for a safety check",
+    "image_mod_on_plain_statement": "As above, plus: your photo is sent to a third-party AI provider for a safety check before it is shown. It is stored on this venue's server until you delete it or it is removed after 180 days.",
+    "consent_required_missing": "Please tick the first box to post your name and score.",
+    "age18_required_for_photo": "Please tick “I am 18 or older” if you want to post a photo, or post without a photo.",
+    "post_button": "Put me on the wall",
+    "not_now_button": "Not now",
+    "success_approved_title": "You are on the wall!",
+    "success_pending_title": "You are in the queue",
+    "moderation_pending_notice": "A person at this venue will check your entry first. It will appear in public only after it is approved.",
+    "manage_link_instructions": "Save your manage link now. It is your only way to delete this entry later. Anyone with the link can delete it, so keep it private.",
+    "manage_link_save_warning": "On a shared or public device, copy the link somewhere safe, then clear it from this browser when you are done.",
+    "delete_my_entry_button": "Delete my entry",
+    "delete_confirm_title": "Delete your wall entry?",
+    "delete_confirm_body": "This removes your name, score and photo from the public wall right away. It cannot be undone.",
+    "delete_confirm_yes": "Yes, delete it",
+    "delete_confirm_no": "Keep it",
+    "deleted_success": "Your entry has been deleted.",
+    "success_rank_line": "You are #{rank} on the wall.",
+    "duplicate_message": "This game is already on the wall. One entry per game, please.",
+    "not_eligible_message": "This game cannot be posted. Only people who got in with a high score can join the wall.",
+    "flagged_name_message": "That name cannot be shown. We will show “Mystery Guest” instead, or you can pick another name.",
+    "rate_limit_message": "Too many tries. Please wait a little and try again.",
+    "error_generic": "Something went wrong. Your photo has not been posted. Please try again.",
+    "error_photo_upload": "Your entry was saved, but the photo did not upload. You can post again without a photo, or try the photo again.",
+    "find_me_button": "Find me on the wall"
+  },
+  "signage": {
+    "title": "Hall of Fame — photos at the door",
+    "body": "At the door, the bouncer may ask your name and take a photo. The photo stays on your device unless you get in, score high, and choose to post it. You can skip the photo or use a nickname. Ask any staff member to remove an entry."
+  },
+  "common": {
+    "retry": "Try again",
+    "cancel": "Cancel"
+  }
+}
