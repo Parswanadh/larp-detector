@@ -348,7 +348,7 @@ function sendFrontendFile(req, res, rootReal, target, st, opts) {
   const isIndex = ext === '.html' && target.endsWith('index.html');
   const isHashedAsset = relToRoot.startsWith('assets/');
   const cacheControl = isIndex
-    ? 'no-cache'
+    ? 'no-cache, no-transform' // no-transform: stops Cloudflare auto-injecting its analytics beacon (blocked by our CSP)
     : isHashedAsset
       ? 'public, max-age=31536000, immutable'
       : 'public, max-age=3600';

@@ -14,6 +14,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { collectHofChecks } from './hof-section.mjs';
 
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -112,7 +113,7 @@ export function slowNotes(latency, extra = {}) {
 }
 
 // ---------------- renderer ----------------
-const SECTIONS = ['INFRA', 'BROWSER', 'GAME API', 'REALTIME', 'ADMIN', 'LATENCY'];
+const SECTIONS = ['INFRA', 'BROWSER', 'GAME API', 'REALTIME', 'ADMIN', 'HALL OF FAME', 'LATENCY'];
 const NOT_VERIFIED = [
   'Real GPU desktop Chrome / Opera GX rendering (this run uses SwiftShader software WebGL + a WebGL-off config).',
   'Audible voice quality — automated agents cannot hear; Sarvam vs OpenAI voice timbre is untested by ear.',
@@ -122,6 +123,7 @@ const NOT_VERIFIED = [
   'Admin auth behind Cloudflare Access on the public domain (checks here use the bearer token directly).',
   "The realtime model's wording quality and persona judgement (protocol events are recorded, prose is not graded).",
   'Live fact-check accuracy beyond a 4-snippet sample, even when the endpoint exists.',
+  'Hall of Fame on a real GPU/phone and real camera/mic (city screenshots here use Chromium fake media, SwiftShader WebGL or WebGL-off).',
   'Whether a human finds the bouncer convincing, fair or fun — only the server decision is recorded.',
 ];
 function sectionStatus(checks, sec) {
@@ -578,7 +580,7 @@ async function runAll(args) {
       const t1 = now();
       const sid2 = realtimeSid || (await createSession(base)).json?.session_id;
       if (sid2) {
-        const fc = await fetchJson(base + '/api/sessions/' + sid2 + '/factcheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ segment: 'The capital of France is Paris and it is home to about two million people.' }) }, retryNote);
+        const fc = await fetchJson(base + '/api/sessions/' + sid2 + '/factcheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'The capital of France is Paris and it is home to about two million people.', seq: 0 }) }, retryNote);
         if (fc.status === 404) add(mk('REALTIME', 'realtime.factcheck', 'Live fact-check endpoint', 'POST …/factcheck exists and returns verdict/cue for snippets', 'SKIP', 'HTTP 404 — endpoint not present on this deployment (being built by another agent); not faked.', now() - t1, { response: trunc(fc.text, 200) }, 'not run'));
         else add(mk('REALTIME', 'realtime.factcheck', 'Live fact-check sample (4 snippets)', '2 true → ok/nod, 1 wrong → challenge, 1 injection → ignored', fc.status === 200 ? 'PASS' : 'FAIL', 'HTTP ' + fc.status + ' ' + trunc(fc.text, 300) + ' (full 4-snippet sample requires the final contract shape; first probe recorded honestly)', now() - t1, { response: trunc(fc.text, 600) }));
         await delSession(base, sid2);
@@ -617,6 +619,13 @@ async function runAll(args) {
   } else {
     add(mk('ADMIN', 'admin.latency', 'Admin checks', 'Admin latency/scenarios with --admin-token-file', 'SKIP', 'No --admin-token-file given (path-only convention; token is read inside the script when provided)', null, {}, 'not run'));
   }
+
+  // ---- 5b HALL OF FAME (pluggable section, qa/report/hof-section.mjs) ----
+  try {
+    let hofToken = null;
+    if (args.adminTokenFile) { try { hofToken = (await readFile(args.adminTokenFile, 'utf8')).trim() || null; } catch { /* */ } }
+    for (const c of await collectHofChecks({ base, adminToken: hofToken })) add(c);
+  } catch (e) { add(mk('HALL OF FAME', 'hof.collect', 'Hall of Fame checks', 'Section collector runs', 'FAIL', String(e.message || e), null)); }
 
   // ---- 6 LATENCY ----
   let budgets = null;

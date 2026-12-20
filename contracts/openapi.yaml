@@ -3217,7 +3217,1436 @@
           }
         }
       }
-    }
+    },
+      "/api/sessions/{sessionId}/player": {
+        "put": {
+          "operationId": "putPlayerName",
+          "summary": "Set player display name (HoF door check)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Sanitised player name.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PlayerNameResponse"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "sessionId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerNameRequest"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/sessions/{sessionId}/name": {
+        "post": {
+          "operationId": "postPlayerNameAudio",
+          "summary": "Transcribe a spoken name (HoF door check)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Heard name + confidence.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/NameAudioResponse"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Session already submitted.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "413": {
+              "description": "Payload too large.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "415": {
+              "description": "Unsupported media type.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "No speech (`no_speech`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "sessionId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "description": "Raw audio <=1MB/8s, same media types as /topic.",
+            "content": {
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/hof": {
+        "get": {
+          "operationId": "getHofBoard",
+          "summary": "HoF board (approved only)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Board page.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofBoard"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "board",
+              "in": "query",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "alltime",
+                  "week",
+                  "today"
+                ],
+                "default": "alltime"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 50
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/hof/stats": {
+        "get": {
+          "operationId": "getHofStats",
+          "summary": "HoF stats incl. section16 flags",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Stats.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofStats"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/hof/{entryId}": {
+        "get": {
+          "operationId": "getHofEntry",
+          "summary": "One approved HoF entry",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Entry.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofEntry"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "entryId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/hof/entries": {
+        "post": {
+          "operationId": "createHofEntry",
+          "summary": "Create HoF entry (eligible claim required)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "201": {
+              "description": "Entry created.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofCreateResponse"
+                  }
+                }
+              }
+            },
+            "403": {
+              "description": "Not eligible (`not_eligible`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Already claimed.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HofCreateRequest"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/hof/entries/{entryId}/photo": {
+        "post": {
+          "operationId": "uploadHofPhoto",
+          "summary": "Upload entry photo (owner token)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Photo stored.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofPhotoResponse"
+                  }
+                }
+              }
+            },
+            "403": {
+              "description": "Forbidden / photos disabled / no photo consent.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Entry not accepting photos.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "413": {
+              "description": "Photo too large.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "415": {
+              "description": "Unsupported media type.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "entryId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "description": "Raw image/jpeg|png|webp <=400KB. Header X-Owner-Token required.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/hof/entries/{entryId}": {
+        "delete": {
+          "operationId": "deleteHofEntry",
+          "summary": "Delete own HoF entry (owner token)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "204": {
+              "description": "Deleted."
+            },
+            "403": {
+              "description": "Owner token required/invalid.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "entryId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/hof/photos/{entryId}.jpg": {
+        "get": {
+          "operationId": "getHofPhoto",
+          "summary": "HoF photo (approved only; admin may fetch pending)",
+          "security": [],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "JPEG 512x512, Cache-Control public max-age=300 (not immutable).",
+              "content": {
+                "image/jpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "entryId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/admin/hof": {
+        "get": {
+          "operationId": "listAdminHof",
+          "summary": "Admin HoF list",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Admin list.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofAdminList"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "status",
+              "in": "query",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "removed"
+                ]
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/admin/hof/settings": {
+        "get": {
+          "operationId": "getHofSettings",
+          "summary": "Get HoF settings (admin)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Settings.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofSettings"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "put": {
+          "operationId": "putHofSettings",
+          "summary": "Update HoF settings (admin, partial)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Effective settings.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofSettings"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HofSettingsPut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/admin/hof/seed": {
+        "post": {
+          "operationId": "seedHof",
+          "summary": "Seed demo HoF entries (admin)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "201": {
+              "description": "Seeded.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "created": {
+                        "type": "integer"
+                      },
+                      "seeded": {
+                        "type": "boolean"
+                      },
+                      "count": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "created"
+                    ]
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": false,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "delete": {
+          "operationId": "purgeHofSeed",
+          "summary": "Purge demo HoF entries (admin)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "204": {
+              "description": "Purged."
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/admin/hof/export": {
+        "get": {
+          "operationId": "exportHof",
+          "summary": "Export HoF entries as CSV (admin, no photos)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "CSV download.",
+              "content": {
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/admin/hof/{entryId}/{action}": {
+        "post": {
+          "operationId": "moderateHofEntry",
+          "summary": "Approve/reject/remove HoF entry (admin)",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "400": {
+              "description": "Validation failed (`validation_failed`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "Not found (`not_found`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "429": {
+              "description": "Rate limited (`rate_limited`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Internal error (`internal_error`).",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "200": {
+              "description": "Updated entry.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HofAdminEntry"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "409": {
+              "description": "Invalid state transition.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "name": "entryId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "action",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "approve",
+                  "reject",
+                  "remove"
+                ]
+              }
+            }
+          ],
+          "requestBody": {
+            "required": false,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 500
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
   },
   "components": {
     "securitySchemes": {
@@ -3404,6 +4833,16 @@
             "items": {
               "type": "string",
               "minLength": 1
+            }
+          },
+          "persona_rules": {
+            "type": "array",
+            "description": "Admin-only LLM style instructions for the character. NEVER present in public responses (GET /scenarios/random, sessions).",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
             }
           }
         }
@@ -3878,6 +5317,9 @@
             "type": "string",
             "maxLength": 400,
             "description": "Server-authored instruction for a realtime model to announce the server-made decision (contracts/realtime-api.md). Built only from access/score/required + sanitised review_line."
+          },
+          "hof": {
+            "$ref": "#/components/schemas/HofResultInfo"
           }
         }
       },
@@ -4724,7 +6166,9 @@
             "enum": [
               "greeting",
               "topic_reply",
-              "verdict"
+              "verdict",
+              "ask_name",
+              "name_react"
             ]
           }
         }
@@ -4984,7 +6428,534 @@
             "description": "True when the model errored/timed out; then checks=[], interject=false, kind=null, cue=null and status is still 200."
           }
         }
-      }
+      },
+        "HofScenarioRef": {
+          "type": "object",
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        "HofEntry": {
+          "type": "object",
+          "required": [
+            "id",
+            "display_name",
+            "topic",
+            "score",
+            "required",
+            "review_line",
+            "photo_url",
+            "avatar_seed",
+            "scenario",
+            "is_seed",
+            "created_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "rank": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            },
+            "score": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "required": {
+              "type": "integer"
+            },
+            "review_line": {
+              "type": "string"
+            },
+            "photo_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "avatar_seed": {
+              "type": "string"
+            },
+            "scenario": {
+              "$ref": "#/components/schemas/HofScenarioRef"
+            },
+            "is_seed": {
+              "type": "boolean"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "HofBoard": {
+          "type": "object",
+          "required": [
+            "board",
+            "entries",
+            "total",
+            "next_cursor"
+          ],
+          "properties": {
+            "board": {
+              "type": "string",
+              "enum": [
+                "alltime",
+                "week",
+                "today"
+              ]
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/HofEntry"
+              }
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "updated_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "HofStats": {
+          "type": "object",
+          "required": [
+            "total",
+            "today",
+            "top_score",
+            "enabled",
+            "retention_days",
+            "image_moderation",
+            "photos_enabled",
+            "contact"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "today": {
+              "type": "integer"
+            },
+            "top_score": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "retention_days": {
+              "type": "integer"
+            },
+            "image_moderation": {
+              "type": "boolean"
+            },
+            "photos_enabled": {
+              "type": "boolean"
+            },
+            "contact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "HofConsent": {
+          "type": "object",
+          "required": [
+            "display"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "display": {
+              "type": "boolean"
+            },
+            "photo": {
+              "type": "boolean"
+            },
+            "age18": {
+              "type": "boolean"
+            }
+          }
+        },
+        "HofCreateRequest": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "claim",
+            "consent"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "claim": {
+              "type": "string"
+            },
+            "display_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "consent": {
+              "$ref": "#/components/schemas/HofConsent"
+            }
+          }
+        },
+        "HofCreateResponse": {
+          "type": "object",
+          "required": [
+            "entry_id",
+            "status",
+            "rank_estimate",
+            "owner_token",
+            "photo_upload"
+          ],
+          "properties": {
+            "entry_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved"
+              ]
+            },
+            "rank_estimate": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "owner_token": {
+              "type": "string"
+            },
+            "photo_upload": {
+              "type": "boolean"
+            }
+          }
+        },
+        "HofPhotoResponse": {
+          "type": "object",
+          "required": [
+            "status",
+            "photo_url"
+          ],
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "photo_url": {
+              "type": "string"
+            }
+          }
+        },
+        "PlayerNameRequest": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 24
+            }
+          }
+        },
+        "PlayerNameResponse": {
+          "type": "object",
+          "required": [
+            "name",
+            "spoken_name",
+            "flagged"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "spoken_name": {
+              "type": "string"
+            },
+            "flagged": {
+              "type": "boolean"
+            }
+          }
+        },
+        "NameAudioResponse": {
+          "type": "object",
+          "required": [
+            "heard",
+            "name",
+            "confidence"
+          ],
+          "properties": {
+            "heard": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "HofResultInfo": {
+          "type": "object",
+          "required": [
+            "eligible",
+            "min_score",
+            "image_moderation"
+          ],
+          "properties": {
+            "eligible": {
+              "type": "boolean"
+            },
+            "min_score": {
+              "type": "integer"
+            },
+            "image_moderation": {
+              "type": "boolean"
+            },
+            "claim": {
+              "type": "string"
+            }
+          }
+        },
+        "HofSettings": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "min_score",
+            "board_size",
+            "photo_review",
+            "auto_approve_text",
+            "retention_days",
+            "per_ip_daily_cap",
+            "name_blocklist",
+            "photos_enabled",
+            "persist_owner_token",
+            "contact"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "min_score": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "board_size": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 500
+            },
+            "photo_review": {
+              "type": "string",
+              "enum": [
+                "admin",
+                "auto"
+              ]
+            },
+            "auto_approve_text": {
+              "type": "boolean"
+            },
+            "retention_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3650
+            },
+            "per_ip_daily_cap": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "name_blocklist": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "photos_enabled": {
+              "type": "boolean"
+            },
+            "persist_owner_token": {
+              "type": "boolean"
+            },
+            "contact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "HofSettingsPut": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "min_score": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "board_size": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 500
+            },
+            "photo_review": {
+              "type": "string",
+              "enum": [
+                "admin",
+                "auto"
+              ]
+            },
+            "auto_approve_text": {
+              "type": "boolean"
+            },
+            "retention_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3650
+            },
+            "per_ip_daily_cap": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "name_blocklist": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "photos_enabled": {
+              "type": "boolean"
+            },
+            "persist_owner_token": {
+              "type": "boolean"
+            },
+            "contact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "HofAdminEntry": {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/HofEntry"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "photo_thumb_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "approved_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "removed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "remove_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "HofAdminList": {
+          "type": "object",
+          "required": [
+            "entries",
+            "total",
+            "next_cursor"
+          ],
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/HofAdminEntry"
+              }
+            },
+            "total": {
+              "type": "integer"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
     }
   }
 }

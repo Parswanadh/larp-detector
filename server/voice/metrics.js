@@ -16,6 +16,12 @@ export function recordFactcheck(ms) {
   record(FACTCHECK_STEP, ms);
 }
 
+/** Hall of Fame steps (PRD §10): hof_list / hof_entry / hof_photo. */
+export const HOF_STEPS = { list: 'hof_list', entry: 'hof_entry', photo: 'hof_photo' };
+export function recordHofList(ms) { record(HOF_STEPS.list, ms); }
+export function recordHofEntry(ms) { record(HOF_STEPS.entry, ms); }
+export function recordHofPhoto(ms) { record(HOF_STEPS.photo, ms); }
+
 export function record(step, ms) {
   const name = String(step || '').trim().toLowerCase();
   const v = Number(ms);
