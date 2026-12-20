@@ -175,8 +175,14 @@ export function validateScenario(input) {
     const cc = input.character_card;
     if (typeof cc !== 'object' || Array.isArray(cc)) add('character_card', 'must be an object or null');
     else {
-      for (const f of ['name', 'invitation', 'reason']) if (cc[f] != null && typeof cc[f] !== 'string') add(`character_card.${f}`, 'must be text');
-      if (cc.facts != null && (!Array.isArray(cc.facts) || cc.facts.some((x) => typeof x !== 'string'))) add('character_card.facts', 'must be a list of strings');
+      // Mirror server (server/game/routes.js): a present card needs name/invitation/reason
+      // (non-empty, <=120/500/500) and facts as 1-10 non-empty strings. Previously empty
+      // strings passed here and only failed on the server round-trip.
+      const limits = { name: 120, invitation: 500, reason: 500 };
+      for (const f of ['name', 'invitation', 'reason']) {
+        if (typeof cc[f] !== 'string' || !cc[f].trim() || cc[f].length > limits[f]) add(`character_card.${f}`, `must be 1-${limits[f]} characters`);
+      }
+      if (!Array.isArray(cc.facts) || cc.facts.length < 1 || cc.facts.length > 10 || cc.facts.some((x) => typeof x !== 'string' || !x.trim())) add('character_card.facts', 'must be 1-10 non-empty strings');
     }
   }
   const script = input.script;
