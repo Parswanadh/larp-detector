@@ -1,6 +1,6 @@
 # status/integrator.md — integrator ledger (read this first after any compaction)
 
-Last updated: 2026-12-20 ~16:09 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
+Last updated: 2026-12-20 ~16:15 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
 
 ## Goal
 Hackathon backend for the frontend team's game **"Bluff Your Way In"** (`context_revised.md` rev 2): scripted nightclub bouncer asks the player's topic → player answers (clip 1) → "start LARPing about {topic}" → player LARPs (clip 2) → backend judges (transcribe → claim verifier ‖ rubric scorer → server decides) → `granted|denied` + fixed-template review line. Admin dashboard edits the rubric (rules/weights), scenarios, access threshold, and views reports. Repo: https://github.com/Parswanadh/larp-detector (public). Local checkout `/home/parshu/projects/larp` (main). Worktrees in `/home/parshu/projects/larp-wt/<agent>`.
@@ -49,3 +49,21 @@ ai-client, media, claims, scoring, game, content, admin-ui2, mock-docs, e2e, ops
 - **INCIDENT (disclose to user, done once already in chat):** first quick tunnel attempt (16:06–16:07) loaded `~/.cloudflared/config.yml` + creds of the user's existing NAMED tunnel `44ff38e3…` (hostname `nod.parswanadh.dev` → 127.0.0.1:4310) and registered as an extra connector with `--url http://127.0.0.1:8787` → public trycloudflare URL returned 404 and some requests to nod.parswanadh.dev could have been routed to our server for ~1–2 min. Killed my process only (user's pids 10949 and 98498 untouched). FIX: `ops/tunnel-quick.sh` now runs `HOME=<tmpdir> cloudflared tunnel --config <empty> --url …` (verified: Settings line has no cred-file). Lesson: always check `ps`/`~/.cloudflared` before starting cloudflared; never reuse the user's tunnel credentials.
 - Current quick tunnel (random, changes each run): `https://updated-patients-colours-despite.trycloudflare.com` (supervised by `bash ops/tunnel-quick.sh`, pid in `/tmp/opencode/run/tunnel.pid`; log `data/logs/tunnel-quick.log`). Stop: kill that process only. Public e2e result: `/tmp/opencode/run/e2e-public.out`.
 - Remaining: check e2e-public result; Playwright the NEW admin tabs against the real server (pattern `/tmp/opencode/ui-test-real.mjs`; need token from `secrets/admin_token`); commit ops fix; PRD v0.3; final summary before 16:52:52. Tell the user: set `CORS_ORIGINS` to frontend origin; named tunnel + DNS for their domain is their step (`ops/tunnel-named.md`), and they already have a named tunnel config in `~/.cloudflared` for another project (nod.parswanadh.dev) — a new named tunnel for this app must use a NEW tunnel/credentials, not that one.
+
+
+## UPDATE 16:15 — wave 2/3 agents running (all `opencode-go/muse-ember-1.1`, worktrees `/home/parshu/projects/larp-wt/<name>`, branch `feat/<name>`)
+User asked (16:11) for: YouTube clips via yt-dlp to check LARP detection, nothing hardcoded; and (16:14) that I orchestrate/delegate instead of doing manual work.
+| Agent | Owns | Deadline | Purpose |
+|---|---|---|---|
+| eval-harness | eval/*.mjs, eval/lib, eval/README.md, eval/corpus/sample.json | 16:35 | fetch (yt-dlp sections, --js-runtimes node) → run via real API (TTS topic clip + clip as LARP) → report (agreement, AUC, per-rule, latency, cost). No hardcoded URLs/labels/scores. Needs `npm` scripts + test glob `eval/*.test.mjs` from me |
+| corpus-expert | eval/corpus/expert.json/.md | 16:30 | 14 genuine expert clips (expected granted) |
+| corpus-parody | eval/corpus/parody.json/.md | 16:30 | 14 parody/buzzword bluff clips (expected denied) |
+| corpus-edge | eval/corpus/edge.json/.md | 16:30 | edge cases: hesitant-genuine, non-native, casual, confident-wrong, vague-motivational, scripted |
+| admin-qa | admin/**, qa/admin/** | 16:38 | Playwright vs REAL server for Reports/Scenarios/Settings; fix UI bugs (earlier my quick test timed out on `#reports-body tr` though a diagnostic run showed 2 rows — probable selector/visibility issue, verify) |
+| claims-fix | server/claims/**, scripts/e2e.mjs assertion | 16:38 | deterministic highlights (100% claim first, conf>=0.8), fewer false positives ('thousands of GPUs' flagged implausible), keep extraction effort 'low' |
+| security-review | docs/SECURITY-REVIEW.md, qa/security/**, server/{index,db,auth,static}.js, server/game/{routes,limits,pipeline,db}.js, server/media/** | 16:38 | adversarial review + fixes (ffmpeg protocol whitelist, tighter limits on topic/submit, queue cap 503, CSP...) |
+| redteam | server/scoring/**, qa/redteam/** | 16:38 | real-AI prompt-injection/topic attacks; harden detectInjection + prompts; before/after table |
+| docs-final | PRD.md (v0.3), README.md, docs/{ARCHITECTURE,API,DEPLOY,HANDOFF}.md, context_revised.md §6 | 16:38 | docs true to code, env-var table, handoff |
+| load-qa | qa/load/**, ops/loadtest.mjs | 16:38 | real concurrency tests (N=1, 6@3, 12@6 with spoofed CF IPs), JOB_CONCURRENCY tuning on a 2nd temp server :8797, tunnel latency |
+Merge order plan when PRs arrive: claims-fix, redteam (scoring), security-review, admin-qa, load-qa, docs-final, eval-*; then `git pull`, `npm test` (add `eval/*.test.mjs` + `qa/**/*.test.mjs` globs and eval npm scripts to package.json), restart supervised server (`bash ops/stop.sh; nohup env -u OPENAI_API_KEY bash ops/start.sh &`) so it runs merged code, re-run `scripts/e2e.mjs` against local + public URL, run eval corpus (`eval/fetch.mjs` then `eval/run.mjs`, needs `--yes`), write final summary. Final hard stop: timer 16:52:52.
+Live infra right now: supervised server on 127.0.0.1:8787 (data/larp.sqlite), isolated quick tunnel https://updated-patients-colours-despite.trycloudflare.com (URL rotates on restart). User's own cloudflared processes (pids 10949 `nod` named tunnel, 98498 wrangler) must never be touched.
