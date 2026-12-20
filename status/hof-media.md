@@ -27,7 +27,7 @@ plus offline tests, fuzz harness, benchmark, docs.
   benchmark, rejection matrix.
 
 ## In progress
-- Nothing. Branch `feat/hof-media` pushed, PR opened (see PR URL in report).
+- Nothing. PR: https://github.com/Parswanadh/larp-detector/pull/62 (feat/hof-media → main, not merged).
 
 ## Numbers (real)
 - Tests: `env -u OPENAI_API_KEY node --test server/hof/photo.test.js`
