@@ -3,7 +3,7 @@
 // Passing tests pin behaviour verified CORRECT. { todo } tests assert the expected
 // behaviour for a suspected defect and are EXPECTED TO FAIL until fixed (suite stays green).
 // Run: node --test "qa/review2/*.test.mjs"
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -121,13 +121,26 @@ test('ai: per-attempt timeout covers hung BODY read (fix verified)', async () =>
   assert.ok(Date.now() - t0 < 1500);
 });
 test('R2-05 ai: explicit Infinity timeouts must disable, not instantly time out', { todo: 'R2-05 parseTimeoutMs allows Infinity; setTimeout(Infinity) is clamped to ~1ms (TimeoutOverflowWarning) so every attempt instantly times out' }, async () => {
-  const ai = createAi({
-    apiKey: 'sk-test', retries: 0, timeoutMs: Infinity, totalTimeoutMs: Infinity,
-    fetchImpl: () => new Promise(() => {}),
-  });
-  const p = ai.respond({ model: 'm', input: 'x' }).then(() => 'resolved', (e) => e.code);
-  const r = await Promise.race([p, sleep(400).then(() => 'still-waiting')]);
-  assert.equal(r, 'still-waiting'); // with no timeout the hanging fetch simply has not answered yet
+  // Deterministic (no wall-clock race): fake timers control every timeout
+  // the client can schedule, and the fetch hangs forever. Flush microtasks
+  // only, then advance the fake clock far past any real budget — with
+  // timeouts correctly disabled nothing can fire, so the hanging fetch
+  // simply has not answered. (Previously: Promise.race vs sleep(400),
+  // which flaked yielding 'timeout' under CPU load.)
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    const ai = createAi({
+      apiKey: 'sk-test', retries: 0, timeoutMs: Infinity, totalTimeoutMs: Infinity,
+      fetchImpl: () => new Promise(() => {}),
+    });
+    let settled = null;
+    void ai.respond({ model: 'm', input: 'x' }).then(() => { settled = 'resolved'; }, (e) => { settled = e.code; });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(settled, null, 'hanging fetch must not have answered yet');
+    mock.timers.tick(60_000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(settled, null, 'with no timeout configured a hanging fetch simply has not answered');
+  } finally { mock.timers.reset(); }
 });
 
 // ---------- #28 withTimeout cancellation semantics ----------

@@ -121,6 +121,7 @@ const STATIC = {
   '/play/': ['index.html', 'text/html; charset=utf-8'],
   '/play/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/play/play.js': ['play.js', 'text/javascript; charset=utf-8'],
+  '/play/stream-player.js': ['stream-player.js', 'text/javascript; charset=utf-8'],
   '/play/flow.js': ['flow.js', 'text/javascript; charset=utf-8'],
   '/play/play.css': ['play.css', 'text/css; charset=utf-8'],
 };
@@ -148,7 +149,7 @@ export function createFakeBackend({
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.setHeader('Access-Control-Expose-Headers', 'Server-Timing, Retry-After');
+    res.setHeader('Access-Control-Expose-Headers', 'Server-Timing, Retry-After, X-TTS-Provider, X-Audio-Codec, X-Audio-Sample-Rate');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
     try {

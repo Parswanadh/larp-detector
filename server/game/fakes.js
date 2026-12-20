@@ -55,7 +55,7 @@ export function createFakeAi({ topic, respond } = {}) {
 }
 
 export function createFakeDeps(over = {}) {
-  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[], realtimeMint:[] };
+  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[], ttsStream:[], realtimeMint:[] };
   const judgeResult = over.judgeResult;
   const ai = over.ai || createFakeAi({ topic: over.topic, respond: over.respond });
   const deps = {
@@ -127,6 +127,21 @@ export function createFakeDeps(over = {}) {
     },
   };
   deps.tts = { synthesize: (text) => deps.ttsSynthesize(text), evictText() {}, clear() {}, cacheSize: () => calls.tts.length };
+  // Opt-in streaming fake (over.ttsStreamChunks: string[]/Uint8Array[], or
+  // over.ttsStreamFail=true): exercises the streaming speak path without
+  // changing the default buffered fake used by existing route tests.
+  if (over.ttsStreamChunks || over.ttsStreamFail) {
+    deps.tts.synthesizeStream = async function* (text, { onMeta, signal } = {}) {
+      calls.ttsStream.push({ text: String(text || '') });
+      if (over.ttsStreamFail) { const e = new Error('tts_unavailable'); e.code = 'tts_unavailable'; e.status = 503; throw e; }
+      onMeta?.({ provider: 'openai', codec: 'pcm', contentType: 'audio/pcm', sampleRate: 24000, channels: 1 });
+      for (const c of over.ttsStreamChunks || []) {
+        if (signal?.aborted) throw Object.assign(new Error('tts_unavailable'), { code: 'tts_unavailable' });
+        yield typeof c === 'string' ? Buffer.from(c) : c;
+      }
+    };
+    deps.tts.getStreamMeta = () => ({ provider: 'openai', codec: 'pcm', contentType: 'audio/pcm', sampleRate: 24000, channels: 1 });
+  }
   if(over.saveBody) deps.saveBody=over.saveBody;
   return { ai, deps, calls };
 }

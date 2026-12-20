@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTts } from './tts.js';
 import { streamSpeak } from './speak-handler.js';
-import { record, snapshot, resetMetrics } from './metrics.js';
+import { record, snapshot, resetMetrics, latencySnapshot, MAX_PER_STEP } from './metrics.js';
 
 const te = (s) => new TextEncoder().encode(s);
 
@@ -240,4 +240,32 @@ test('metrics: record/snapshot p50/p90/max', () => {
   assert.equal(s.bad, undefined);
   resetMetrics();
   assert.deepEqual(snapshot(), {});
+});
+
+test('provider selection: unset TTS_PROVIDER defaults to auto only when Sarvam key configured', () => {
+  assert.equal(createTts({ env: { SARVAM_API_KEY: 'sk-sarvam-test' } }).providerMode(), 'auto');
+  assert.equal(createTts({ sarvamApiKey: 'sk-sarvam-test', env: {} }).providerMode(), 'auto');
+  assert.equal(createTts({ env: {} }).providerMode(), 'openai');
+  assert.equal(createTts({ env: { SARVAM_API_KEY_FILE: '/nonexistent/sarvam-key' } }).providerMode(), 'openai');
+  // Explicit choice always wins, with or without a Sarvam key.
+  assert.equal(createTts({ env: { SARVAM_API_KEY: 'k', TTS_PROVIDER: 'openai' } }).providerMode(), 'openai');
+  assert.equal(createTts({ env: { TTS_PROVIDER: 'sarvam' } }).providerMode(), 'sarvam');
+  assert.equal(createTts({ provider: 'auto', env: {} }).providerMode(), 'auto');
+  assert.equal(createTts({ provider: 'openai', env: { SARVAM_API_KEY: 'k' } }).providerMode(), 'openai');
+});
+
+test('metrics: latencySnapshot wire shape + bounded ring (window caps samples, bad labels rejected)', () => {
+  resetMetrics();
+  for (let i = 0; i < MAX_PER_STEP + 300; i++) record('session_create_ms', i);
+  record('bad label with spaces', 5);
+  record('bad/label', 5);
+  record('', 5);
+  record('x'.repeat(200), 5);
+  const s = latencySnapshot();
+  assert.equal(s.window, MAX_PER_STEP);
+  assert.equal(s.steps.session_create_ms.n, MAX_PER_STEP);
+  assert.equal(s.steps.session_create_ms.p50, 399); // newest 200 values: 300..499
+  assert.equal(s.steps.session_create_ms.max, 499);
+  assert.deepEqual(Object.keys(s.steps), ['session_create_ms']);
+  resetMetrics();
 });

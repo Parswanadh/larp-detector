@@ -184,9 +184,18 @@ export function createTts(opts = {}) {
     }
   }
 
+  function sarvamConfigured() {
+    if (opts.sarvamProvider || opts.sarvamApiKey) return true;
+    try { return !!loadSarvamApiKey({ env }); } catch { return false; }
+  }
   function providerMode() {
-    const m = String(opts.provider || envStr('TTS_PROVIDER', 'openai', env)).trim().toLowerCase();
-    return m === 'sarvam' || m === 'auto' ? m : 'openai';
+    // Explicit choice (opts.provider / TTS_PROVIDER) always wins. Unset ⇒
+    // `auto` (Sarvam first within its first-byte budget, then OpenAI) ONLY
+    // when a Sarvam key is configured; otherwise `openai` so a default
+    // deployment never depends on Sarvam being set up.
+    const explicit = String(opts.provider || (typeof env?.TTS_PROVIDER === 'string' ? env.TTS_PROVIDER : '')).trim().toLowerCase();
+    if (explicit) return explicit === 'sarvam' || explicit === 'auto' ? explicit : 'openai';
+    return sarvamConfigured() ? 'auto' : 'openai';
   }
   function orderedProviders() {
     const mode = providerMode();
