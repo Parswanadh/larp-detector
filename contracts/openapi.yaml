@@ -1022,6 +1022,68 @@
         }
       }
     },
+    "/api/admin/latency": {
+      "get": {
+        "operationId": "getAdminLatency",
+        "summary": "Rolling latency metrics (admin)",
+        "description": "Admin-only rolling per-step latency summary from bounded in-memory ring buffers (no session ids, transcripts, or other PII). Additive (voice-wire).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latency snapshot: window (max samples per step) + per-step n/p50/p90/max in ms.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatencySnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (`unauthorized`); body is only `{\"error\":\"unauthorized\"}`.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWWAuthenticate"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (`internal_error`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings": {
       "get": {
         "operationId": "getSettings",
@@ -2665,7 +2727,7 @@
       "post": {
         "operationId": "speakSessionLine",
         "summary": "Speak a server-held line (public)",
-        "description": "Returns TTS audio (audio/mpeg) for the line the SERVER holds for this session/kind. Clients cannot supply text. 404 if session/line missing; 503 tts_unavailable if synthesis fails/times out (fall back to text/browser speech).",
+        "description": "Returns TTS audio for the line the SERVER holds for this session/kind. Clients cannot supply text. 404 if session/line missing; 503 tts_unavailable if synthesis fails/times out (fall back to text/browser speech). Additive (voice-wire): when a streaming provider is configured the audio now streams chunked (no Content-Length; Server-Timing tts-ttfb, X-TTS-Provider, X-Audio-Codec, X-Audio-Sample-Rate headers; Content-Type audio/pcm for OpenAI pcm / Sarvam linear16) instead of buffered audio/mpeg — same status codes and body semantics.",
         "parameters": [
           {
             "name": "sessionId",
@@ -4476,6 +4538,51 @@
               "topic_reply",
               "verdict"
             ]
+          }
+        }
+      },
+      "LatencyStepSummary": {
+        "type": "object",
+        "required": [
+          "n",
+          "p50",
+          "p90",
+          "max"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "p50": {
+            "type": "number"
+          },
+          "p90": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          }
+        }
+      },
+      "LatencySnapshot": {
+        "type": "object",
+        "required": [
+          "window",
+          "steps"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "steps": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LatencyStepSummary"
+            }
           }
         }
       },

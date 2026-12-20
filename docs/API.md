@@ -28,7 +28,7 @@ views etc. do — the frontend never calls them.)
 ```
 GET  /api/scenarios/random                      -> public scenario (script + optional character_card)
 POST /api/sessions {scenario_id?}               -> 201 {session_id, scenario_id, expires_at, greeting}
-POST /api/sessions/:id/speak {kind}             -> 200 audio/mpeg (server-held line; 503 tts_unavailable -> fall back to text)
+POST /api/sessions/:id/speak {kind}             -> 200 audio (server-held line; streams chunked audio/pcm when a streaming provider is configured, else buffered audio/mpeg; 503 tts_unavailable -> fall back to text)
 POST /api/sessions/:id/realtime                 -> 200 {client_secret, model, session_hints, webrtc_url} (optional realtime voice; 503 realtime_unavailable -> clip pipeline)
 POST /api/sessions/:id/topic    (raw clip 1, or JSON {topic,source:"realtime"}) -> 200 {topic, bouncer_line}
 POST /api/sessions/:id/submit   (raw clip 2)    -> 202 {status:"processing"}

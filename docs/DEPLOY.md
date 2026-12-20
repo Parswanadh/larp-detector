@@ -63,6 +63,11 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
 | `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit`/`speak` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
 | `TTS_MODEL` / `TTS_VOICE` / `TTS_TIMEOUT_MS` | `gpt-4o-mini-tts` / `marin` / `6000` | Voice TTS for `POST …/speak` (server-held lines only). |
+| `TTS_PROVIDER` | unset → `auto` if a Sarvam key is configured, else `openai` | `openai` \| `sarvam` \| `auto`. `auto` = Sarvam first (within `SARVAM_FIRST_BYTE_BUDGET_MS`), then OpenAI, fallback only before the first audio byte; if all fail before first byte → `503 tts_unavailable` → browser voice. Explicit values always win; the default never requires Sarvam to be configured. |
+| `SARVAM_API_KEY_FILE` | unset | Path to a git-ignored Sarvam key file (e.g. `secrets/sarvam_api_key`, mode 600); key is read at call time, sent only in the `api-subscription-key` header, never logged. `SARVAM_API_KEY` env is also accepted (env wins). **Never commit the file or print the key.** |
+| `SARVAM_TTS_MODEL` / `SARVAM_TTS_SPEAKER` / `SARVAM_TTS_LANG` | `bulbul:v4-flash` / `dev_en_conversational` / `en-IN` | Sarvam Bulbul model + stock preset speaker + language. For `bulbul:v3` use speaker names like `shubh`. |
+| `SARVAM_TTS_CODEC` / `SARVAM_TTS_SAMPLE_RATE` | `linear16` / `24000` | Sarvam stream codec (also `mp3`/`aac`/`opus`/…) and sample rate (8000/16000/22050/24000). |
+| `SARVAM_FIRST_BYTE_BUDGET_MS` | `1500` | `auto` mode: how long Sarvam may take to produce its first byte before falling back to OpenAI. |
 | `REALTIME_ENABLED` | unset (enabled) | Set `0` to disable `POST …/realtime` ephemeral minting (clients fall back to clip voice; returns `503 realtime_unavailable`). |
 | `REALTIME_MODEL` | `gpt-realtime-2.1-mini` | OpenAI Realtime speech-to-speech model for the minted session (verified live 2026-12-20). |
 | `REALTIME_VOICE` | `marin` | Realtime output voice baked into the minted session. |
@@ -134,6 +139,30 @@ For the hackathon domain, use a **named** Cloudflare Tunnel routed to the origin
 
 Either way: clips are ≤ 25 MiB, judging is async (202 + polling), so tunnel request timeouts are
 not a concern for the long step — only `/topic` is synchronous (target ≤ 3 s).
+
+### Verify the tunnel does not buffer streaming `speak`
+
+`POST /api/sessions/:id/speak` streams chunked audio when a streaming TTS provider is
+configured (no `Content-Length`, `X-Accel-Buffering: no`). After restarting the supervised
+server with the new code, confirm the tunnel passes the first byte through instead of
+buffering the whole utterance — compare loopback vs the public domain for the *same* session:
+
+```bash
+SID=$(curl -s -X POST https://localhost.parswanadh.dev/api/sessions -H 'Content-Type: application/json' -d '{}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).session_id))")
+# loopback (origin) baseline:
+curl -s --no-buffer -o /dev/null -w 'loopback  ttfb=%{time_starttransfer}s total=%{time_total}s\n' \
+  -X POST http://127.0.0.1:8787/api/sessions/$SID/speak -H 'Content-Type: application/json' -d '{"kind":"greeting"}'
+# via the tunnel/domain (must be the same order of magnitude — first byte well before total):
+curl -s --no-buffer -o /dev/null -w 'tunneled  ttfb=%{time_starttransfer}s total=%{time_total}s\n' \
+  -X POST https://localhost.parswanadh.dev/api/sessions/$SID/speak -H 'Content-Type: application/json' -d '{"kind":"greeting"}'
+curl -s -D - -o /dev/null -X POST https://localhost.parswanadh.dev/api/sessions/$SID/speak \
+  -H 'Content-Type: application/json' -d '{"kind":"greeting"}' | grep -iE 'transfer-encoding|server-timing|x-tts-provider'
+```
+
+If tunneled `time_starttransfer` ≈ `time_total` (first byte only arrives with the last),
+something between origin and browser is buffering (check tunnel/provider buffering settings);
+loopback should show `time_starttransfer` ≪ `time_total`. Rolling server-side timings are at
+`GET /api/admin/latency` (Bearer admin token): `steps.tts_ttfb_greeting_ms` etc.
 
 ## Eval harness
 
