@@ -1,0 +1,210 @@
+[
+  {
+    "id": "ml-transformers-stanford",
+    "url": "https://www.youtube.com/watch?v=RQowiOF_FvQ",
+    "start": 3225,
+    "end": 3300,
+    "topic": "Transformers attention mechanism in vision models",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Stanford CS231N Lecture 8 explains restricting self-attention so only permitted input pieces attend to each other, a concrete structural trade-off versus full attention.",
+    "source": {
+      "title": "Stanford CS231N | Spring 2025 | Lecture 8: Attention and Transformers",
+      "channel": "Stanford Online",
+      "license": "YouTube standard license",
+      "duration_s": 3991
+    }
+  },
+  {
+    "id": "db-bplus-tree-cmu",
+    "url": "https://www.youtube.com/watch?v=scUtG_6M_lU",
+    "start": 4680,
+    "end": 4755,
+    "topic": "B+ tree indexes in database systems",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "CMU lecture explains B+tree lookup traversal starting at the root node and checking the appropriate child pointers/modification log entries.",
+    "source": {
+      "title": "#08 - Tree Indexes: B+Trees (CMU Intro to Database Systems)",
+      "channel": "CMU Database Group",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_s": 4934
+    }
+  },
+  {
+    "id": "embedded-microcontroller-overview",
+    "url": "https://www.youtube.com/watch?v=xStSCpVTWYQ",
+    "start": 240,
+    "end": 315,
+    "topic": "Microcontrollers embedded systems basics",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Explains a microcontroller integrating a basic microprocessor with memory for instructions, timers, and interfacing circuits on one chip.",
+    "source": {
+      "title": "Introduction to Microcontrollers",
+      "channel": "Neso Academy",
+      "license": "YouTube standard license",
+      "duration_s": 375
+    }
+  },
+  {
+    "id": "biology-cell-signaling-mit",
+    "url": "https://www.youtube.com/watch?v=5ejPI6QqKBU",
+    "start": 1905,
+    "end": 1980,
+    "topic": "Cell signaling pathways and receptors",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "MIT lecture contrasts single molecule-receptor binding with amplification needed for large responses such as ATP production or genome replication.",
+    "source": {
+      "title": "20. Cell Signaling 1 \u2013 Overview",
+      "channel": "MIT OpenCourseWare",
+      "license": "YouTube standard license",
+      "duration_s": 2914
+    }
+  },
+  {
+    "id": "physics-superposition-mit",
+    "url": "https://www.youtube.com/watch?v=lZ3bPUKo5zc",
+    "start": 2900,
+    "end": 2975,
+    "topic": "Quantum superposition introduction",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Lecturer restates white-electron measurement logic with hardness/colour boxes and 50-50 outcome probabilities when paths are changed.",
+    "source": {
+      "title": "Lecture 1: Introduction to Superposition",
+      "channel": "MIT OpenCourseWare",
+      "license": "YouTube standard license",
+      "duration_s": 4567
+    }
+  },
+  {
+    "id": "economics-game-theory-yale",
+    "url": "https://www.youtube.com/watch?v=M3oWYHYoBvk",
+    "start": 952,
+    "end": 1027,
+    "topic": "Game theory Nash equilibrium concepts",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Game-theory lecture states and critiques modelling assumptions, e.g. hit probabilities depending on distance and certainty at distance zero.",
+    "source": {
+      "title": "Game Theory",
+      "channel": "Yale University",
+      "license": "YouTube standard license",
+      "duration_s": 4028
+    }
+  },
+  {
+    "id": "cooking-knife-skills-epicurious",
+    "url": "https://www.youtube.com/watch?v=YrHpeEwk_-U",
+    "start": 540,
+    "end": 615,
+    "topic": "Essential knife skills and grip technique",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Chef explains bias-cut angle: shallow garnish cut for green onions versus larger surface area on carrots so pieces cook evenly.",
+    "source": {
+      "title": "9 Essential Knife Skills To Master | Epicurious 101",
+      "channel": "Epicurious",
+      "license": "YouTube standard license",
+      "duration_s": 780
+    }
+  },
+  {
+    "id": "woodworking-dovetail-handtools",
+    "url": "https://www.youtube.com/watch?v=4TptsO5-keY",
+    "start": 465,
+    "end": 540,
+    "topic": "Cutting dovetail joints with hand tools",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Woodworker details cutting half-pin waste: chisel set in marking-gauge line, bevel toward waste, mallet taps, angled notch.",
+    "source": {
+      "title": "How to Cut a DOVETAIL JOINT with Hand Tools | 8 Simple Steps",
+      "channel": "Wood and Shop",
+      "license": "YouTube standard license",
+      "duration_s": 1091
+    }
+  },
+  {
+    "id": "aviation-aerodynamics-mit",
+    "url": "https://www.youtube.com/watch?v=edLnZgF9mUg",
+    "start": 2716,
+    "end": 2791,
+    "topic": "Airplane aerodynamics lift and forces",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "MIT lecture ties pre-flight/engine run-up to a predetermined rotation airspeed, citing about 55 knots for a Cessna 172.",
+    "source": {
+      "title": "Lecture 2: Airplane Aerodynamics",
+      "channel": "MIT OpenCourseWare",
+      "license": "YouTube standard license",
+      "duration_s": 4327
+    }
+  },
+  {
+    "id": "medicine-hypertension-ninjanerd",
+    "url": "https://www.youtube.com/watch?v=sNCtvsY3TS8",
+    "start": 1860,
+    "end": 1935,
+    "topic": "Hypertension causes diagnosis treatment",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Clinician-educator describes grade-4 hypertensive retinal changes: tiny aneurysms, cotton-wool spots, optic-disc blurring/swelling in emergencies.",
+    "source": {
+      "title": "Hypertension | Clinical Medicine",
+      "channel": "Ninja Nerd",
+      "license": "YouTube standard license",
+      "duration_s": 2516
+    }
+  },
+  {
+    "id": "law-contracts-uva",
+    "url": "https://www.youtube.com/watch?v=Gy184UvzJRU",
+    "start": 2430,
+    "end": 2505,
+    "topic": "Contract formation law classroom",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Professor Geis distinguishes an invitation to make an offer from an offer, using a contest/Pepsi-points hypothetical and acceptance by sending a jacket.",
+    "source": {
+      "title": "Inside the Classroom: Contracts With Professor George Geis",
+      "channel": "University of Virginia School of Law",
+      "license": "YouTube standard license",
+      "duration_s": 4519
+    }
+  },
+  {
+    "id": "distributed-consensus-kleppmann",
+    "url": "https://www.youtube.com/watch?v=rN6ma561tak",
+    "start": 870,
+    "end": 945,
+    "topic": "Consensus in distributed systems",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Kleppmann walks through a leader in term t partitioned from nodes 2 and 3, which no longer hear from their leader.",
+    "source": {
+      "title": "Distributed Systems 6.1: Consensus",
+      "channel": "Martin Kleppmann",
+      "license": "YouTube standard license",
+      "duration_s": 1095
+    }
+  },
+  {
+    "id": "climate-atmospheres-yale",
+    "url": "https://www.youtube.com/watch?v=4Su5pDR2cTs",
+    "start": 1455,
+    "end": 1530,
+    "topic": "Earth atmospheres composition and structure",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Lecture reads a balloon sounding: pressure decreases with altitude, so pressure tracks altitude while temperature lines show vertical structure.",
+    "source": {
+      "title": "01. Introduction to Atmospheres",
+      "channel": "YaleCourses",
+      "license": "YouTube standard license",
+      "duration_s": 2835
+    }
+  }
+]
