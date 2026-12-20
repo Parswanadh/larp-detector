@@ -2,7 +2,7 @@
 import http from 'node:http';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { assertValidAdminToken } from './auth.js';
+import { assertValidAdminToken, isStrictSecurity } from './auth.js';
 import { DEFAULT_DB_PATH, openDatabase } from './db.js';
 import { createApiHandler } from './rules/routes.js';
 import { notFound, sendError, sendJson } from './rules/http.js';
@@ -11,6 +11,23 @@ import { initGameDb } from './game/db.js';
 import { createGameHandler } from './game/routes.js';
 
 const HOST = '127.0.0.1';
+
+// SEC-12 (additive hardening): sentinel passed to the game handler when
+// CORS_ORIGINS is unset in strict mode. Non-strict behaviour is unchanged
+// (routes default '*', contract-pinned). routes.js should treat this value
+// as "same-origin only" (omit ACAO for foreign Origins) — see status Request.
+export const SAME_ORIGIN_ONLY_CORS = '__same_origin_only__';
+export function resolveCorsOrigins(opts = {}) {
+  const env = opts.env ?? process.env;
+  const strict = typeof opts.strictSecurity === 'boolean' ? opts.strictSecurity : isStrictSecurity(env);
+  if (opts.corsOrigins !== undefined) return { corsOrigins: opts.corsOrigins, strict, strictFallback: false };
+  if (env.CORS_ORIGINS) return { corsOrigins: env.CORS_ORIGINS, strict, strictFallback: false };
+  if (strict) {
+    (opts.warn ?? console.warn)('[security] WARNING: CORS_ORIGINS is unset with STRICT_SECURITY=1/NODE_ENV=production — defaulting to same-origin-only instead of * (SEC-12). Set CORS_ORIGINS to your frontend origin(s).');
+    return { corsOrigins: SAME_ORIGIN_ONLY_CORS, strict, strictFallback: true };
+  }
+  return { corsOrigins: undefined, strict, strictFallback: false };
+}
 
 /**
  * @param {{adminToken:string, dbPath?:string, port?:number, adminDir?:string, playDir?:string, ai?:object|null, mediaDir?:string, deps?:object, maxClipBytes?:number, jobConcurrency?:number, corsOrigins?:string, rateLimit?:object, sweepIntervalMs?:number, sessionTtlMs?:number, reportRetentionDays?:number, seedPath?:string}} opts
@@ -22,11 +39,12 @@ export async function createServer(opts = {}) {
   const frontendDir = 'frontendDir' in opts ? (opts.frontendDir || null) : (process.env.FRONTEND_DIR || null);
   const frontendConnectSrcExtra = opts.frontendConnectSrcExtra ?? process.env.FRONTEND_CONNECT_SRC_EXTRA ?? '';
   assertValidAdminToken(adminToken);
+  const cors = resolveCorsOrigins({ corsOrigins: opts.corsOrigins, strictSecurity: opts.strictSecurity });
   const db = openDatabase(dbPath);
   try { initGameDb(db, { seedPath: opts.seedPath }); } catch (e) { try{db.close();}catch{} throw e; }
   const api = createApiHandler({ db, adminToken });
   const game = createGameHandler({ db, adminToken, ai, deps, mediaDir, rulesService: api.service,
-    maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: opts.corsOrigins,
+    maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: cors.corsOrigins,
     rateLimit: opts.rateLimit, expensiveRateLimit: opts.expensiveRateLimit, expensiveLimit: opts.expensiveLimit,
     resultRateLimit: opts.resultRateLimit, pollRateLimit: opts.pollRateLimit,
     stepTimeoutMs: opts.stepTimeoutMs, jobTimeoutMs: opts.jobTimeoutMs,

@@ -5,6 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RateLimiter } from '../server/game/limits.js';
+import { assertValidAdminToken, isStrictSecurity, RECOMMENDED_TOKEN_LENGTH } from '../server/auth.js';
+import { createServer } from '../server/index.js';
+import { createFakeDeps } from '../server/game/fakes.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -64,4 +67,51 @@ test('CR-18: evidence quoted from beyond the 50000-char safeTranscript cap must 
   const ai = { async respond() { return { json: { rule_scores: [{ rule_id: 'r1', score: 0.5, confidence: 0.9, reasoning: 'r', why_not_higher: '', why_not_lower: '', evidence: [{ quote: tail }] }], summary: 's' }, usage: { input_tokens: 1, output_tokens: 1 } }; } };
   const out = await scoreRules({ ai, transcript, topic: 'chess', rules: [{ id: 'r1', signal: 'transcript', weight: 10 }] });
   assert.deepEqual(out.rule_scores[0].evidence, []);
+});
+
+// ---------- SEC-13: admin-token length hardening (additive) ----------
+test('SEC-13: <24-char token accepted non-strict but warns loudly; >=24 clean', () => {
+  const warnings = [];
+  assertValidAdminToken('test-token-1234', { env: {}, warn: (m) => warnings.push(m) }); // 15 chars, legacy test token
+  assert.equal(RECOMMENDED_TOKEN_LENGTH, 24);
+  assert.match(warnings.join('\n'), /WARNING.*ADMIN_TOKEN.*24|ADMIN_TOKEN.*24/);
+  assert.doesNotMatch(warnings.join('\n'), /test-token-1234/); // never print the token
+  assert.doesNotThrow(() => assertValidAdminToken('x'.repeat(24), { env: {}, warn: (m) => warnings.push(m) }));
+  assert.doesNotThrow(() => assertValidAdminToken('12345678', { env: {} })); // old 8-char floor still accepted non-strict
+  assert.throws(() => assertValidAdminToken('1234567', { env: {} }), /ADMIN_TOKEN/); // 8-char floor unchanged
+});
+
+test('SEC-13: strict mode (STRICT_SECURITY=1 or NODE_ENV=production) refuses <24 chars', () => {
+  assert.equal(isStrictSecurity({ STRICT_SECURITY: '1' }), true);
+  assert.equal(isStrictSecurity({ NODE_ENV: 'production' }), true);
+  assert.equal(isStrictSecurity({}), false);
+  assert.throws(() => assertValidAdminToken('test-token-1234', { env: { STRICT_SECURITY: '1' } }), /ADMIN_TOKEN.*24/);
+  assert.throws(() => assertValidAdminToken('test-token-1234', { env: { NODE_ENV: 'production' } }), /ADMIN_TOKEN.*24/);
+  assert.doesNotThrow(() => assertValidAdminToken('x'.repeat(24), { env: { NODE_ENV: 'production' } }));
+});
+
+// ---------- SEC-12: CORS default hardening (additive) ----------
+test('SEC-12: STRICT_SECURITY with CORS_ORIGINS unset defaults same-origin-only (not *)', async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'larp-sec12-'));
+  const fake = createFakeDeps({});
+  const savedCors = process.env.CORS_ORIGINS; delete process.env.CORS_ORIGINS;
+  let app;
+  try {
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: ':memory:', port: 0, mediaDir, ai: fake.ai, deps: fake.deps, strictSecurity: true });
+    const r = await fetch(app.url + '/api/health', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(r.status, 200);
+    assert.notEqual(r.headers.get('access-control-allow-origin'), '*');
+  } finally { if (savedCors !== undefined) process.env.CORS_ORIGINS = savedCors; if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
+});
+
+test('SEC-12: non-strict default remains * (contract behaviour unchanged)', async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'larp-sec12b-'));
+  const fake = createFakeDeps({});
+  const savedCors = process.env.CORS_ORIGINS; delete process.env.CORS_ORIGINS;
+  let app;
+  try {
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: ':memory:', port: 0, mediaDir, ai: fake.ai, deps: fake.deps });
+    const r = await fetch(app.url + '/api/health', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(r.headers.get('access-control-allow-origin'), '*');
+  } finally { if (savedCors !== undefined) process.env.CORS_ORIGINS = savedCors; if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
 });

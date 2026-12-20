@@ -57,6 +57,7 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `RULES_REASONING_EFFORT` | `low` | Rubric scoring call effort (`server/scoring/rules.js`). Raising it was measurably slower (judge 11–39 s → 9–12 s at `low`). |
 | `CLAIMS_EXTRACT_EFFORT` | `low` | Claim extraction effort (`server/claims/index.js`). `none` was tested and rejected (missed "100% accuracy" claims). |
 | `CORS_ORIGINS` | unset → `*` behaviour | Comma list of allowed frontend origins (`server/game/routes.js`). Set to the real frontend origin before sharing a tunnel URL. |
+| `STRICT_SECURITY` | unset | `1` enables additive hardening (SEC-12/SEC-13): refuses to start with `ADMIN_TOKEN` < 24 chars, and with `CORS_ORIGINS` unset logs a WARNING and defaults CORS to same-origin-only instead of `*`. `NODE_ENV=production` implies strict mode. Non-strict defaults are unchanged for contract/tests. |
 | `MAX_CLIP_BYTES` | `26214400` (25 MiB) | Per-clip upload cap (server + mock). |
 | `JOB_CONCURRENCY` | `4` | Parallel judging jobs (`server/game/pipeline.js`). Load-tested: 4 ≈ 2× the throughput of 2. |
 | `JOB_QUEUE_MAX` | `20` | Max queued+running judging jobs before submit answers `503 busy`. |
