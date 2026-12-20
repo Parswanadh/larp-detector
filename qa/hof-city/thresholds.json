@@ -1,0 +1,8 @@
+{
+  "minFpsMedianSwiftshader": 8,
+  "maxFrameP95Ms": 250,
+  "maxHeapGrowthAfter5NavMB": 60,
+  "maxConsoleErrors": 0,
+  "maxCspViolations": 0,
+  "note": "SwiftShader is software rendering; fps bars are RELATIVE regression budgets, not real-GPU evidence."
+}
