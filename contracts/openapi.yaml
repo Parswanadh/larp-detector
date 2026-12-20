@@ -3856,7 +3856,17 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 100,
-            "description": "Convincingness = 100 - round(bluff_score); higher is better."
+            "description": "Convincingness = 100 - round(bluff_score); higher is better. For forced denials the reported score is clamped so denied always implies score < required (no_speech reports 0); the stored decision is unchanged."
+          },
+          "decision_reason": {
+            "type": "string",
+            "enum": [
+              "score",
+              "injection",
+              "no_speech",
+              "override"
+            ],
+            "description": "Additive: why access was decided. 'score' = the bluff score vs threshold decided it; 'injection'/'no_speech' = forced denial (injection detected / no intelligible speech, score reported 0 for no_speech); 'override' = denied despite a passing score. Granted iff score >= required, and denied implies score < required."
           },
           "required": {
             "type": "integer",

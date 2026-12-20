@@ -355,9 +355,19 @@ export function createFakeBackend({
           if (stage === 'queued') body.queue_position = 1;
           return sendJson(res, 200, body, { 'Server-Timing': timingHeader({ total: 2, queue: 1 }) });
         }
+        let score = s.score ?? scoreFor(s.verdict);
+        const required = s.required ?? FAKE_REQUIRED;
+        let decision_reason = 'score';
+        if (s.verdict.access === 'denied' && s.verdict.injection?.detected) decision_reason = 'injection';
+        else if (s.verdict.access === 'denied' && s.verdict.band === 'too_quiet') decision_reason = 'no_speech';
+        else if (s.verdict.access === 'denied' && (100 - (s.verdict.bluff_score || 0)) >= required) decision_reason = 'override';
+        if (s.verdict.access === 'denied') {
+          if (decision_reason === 'no_speech') score = 0;
+          else if (score >= required) score = Math.max(0, Math.min(score, required - 1));
+        }
         return sendJson(res, 200, {
           status: 'done', access: s.verdict.access,
-          score: s.score ?? scoreFor(s.verdict), required: s.required ?? FAKE_REQUIRED,
+          score, required, decision_reason,
           review_line: s.verdict.review_line, highlights: s.verdict.highlights,
         }, { 'Server-Timing': timingHeader({ total: Math.max(1, Date.now() - tStart), judge: cfg.judgeDelayMs || 5 }) });
       }

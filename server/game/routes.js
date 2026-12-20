@@ -26,6 +26,37 @@ const bad = (details)=>validationFailed(details);
 
 function decodeSeg(s){ try{return decodeURIComponent(s);}catch{throw notFound();} }
 
+/**
+ * Result score mapping (additive): keeps `granted iff score >= required`
+ * true AND guarantees `denied => score < required`. Forced denials
+ * (injection / no-speech / other override) clamp the REPORTED score only —
+ * the stored report/decision is never changed, and nothing about the rubric
+ * is exposed beyond the already-public score/required numbers.
+ * decision_reason derives from the stored report JSON: injection.detected /
+ * band 'injection' => 'injection'; band 'too_quiet' / verdict
+ * 'insufficient_data' => 'no_speech' (score 0); denied despite a passing
+ * bluff score => 'override'; otherwise 'score'.
+ */
+export function decisionForResult({ access, bluffScore, threshold, report } = {}) {
+  const bluff = Number.isFinite(Number(bluffScore)) ? Number(bluffScore) : 100;
+  const th = Number.isFinite(Number(threshold)) ? Number(threshold) : 50;
+  const required = Math.min(100, Math.max(0, 100 - th));
+  let score = Math.min(100, Math.max(0, 100 - Math.round(bluff)));
+  const rj = report && typeof report === 'object' ? report : {};
+  const injection = rj.injection?.detected === true || rj.band === 'injection';
+  const noSpeech = rj.band === 'too_quiet' || rj.verdict === 'insufficient_data';
+  let decision_reason;
+  if (access === 'denied' && injection) decision_reason = 'injection';
+  else if (access === 'denied' && noSpeech) decision_reason = 'no_speech';
+  else if (access === 'denied' && bluff < th) decision_reason = 'override';
+  else decision_reason = 'score';
+  if (access === 'denied') {
+    if (decision_reason === 'no_speech') score = 0;
+    else if (score >= required) score = Math.max(0, Math.min(score, required - 1));
+  }
+  return { score, required, decision_reason };
+}
+
 async function readJsonOptional(req, {required=false}={}) {
   // bounded read (reuse simple)
   const chunks=[]; let size=0;
@@ -645,11 +676,10 @@ export function createGameHandler(opts={}) {
             res.setHeader('Cache-Control','no-store');
             const bluff=Number(rj.bluff_score ?? rep.bluff_score ?? 100);
             const thUsed=Number(rj.threshold ?? getThreshold(db));
-            const score=100-Math.round(bluff);
-            const required=100-thUsed;
+            const { score, required, decision_reason } = decisionForResult({ access: rep.access, bluffScore: bluff, threshold: thUsed, report: rj });
             const tm=rj.timings_ms||{};
             res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
-            return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
+            return sendJson(res,200,{status:'done',access:rep.access,score,required,decision_reason,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
           throw notFound('Session not found');
