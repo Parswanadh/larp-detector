@@ -81,14 +81,24 @@ test('pollResult times out (poll_timeout) and honours AbortSignal', async () => 
     const { session_id } = await slowGame.createSession();
     await slowGame.uploadTopic(session_id, clip());
     await slowGame.submitLarp(session_id, clip());
+    // Generous budget (was 120ms, which load-starved fetches could overshoot
+    // before the first poll even returned); the judging delay is 60s, so a
+    // poll_timeout here still proves the timeout mechanism fires.
     await assert.rejects(
-      slowGame.pollResult(session_id, { timeoutMs: 120, initialDelayMs: 10, maxDelayMs: 20 }),
+      slowGame.pollResult(session_id, { timeoutMs: 2000, initialDelayMs: 10, maxDelayMs: 20 }),
       (err) => err instanceof GameApiError && err.code === 'poll_timeout',
     );
 
+    // Abort deterministically on the first poll (event), not after a 30ms
+    // wall-clock race that CPU load can reorder.
     const controller = new AbortController();
-    const pending = slowGame.pollResult(session_id, { timeoutMs: 30_000, initialDelayMs: 10, signal: controller.signal });
-    setTimeout(() => controller.abort(new Error('user cancelled')), 30);
+    let polls = 0;
+    const pending = slowGame.pollResult(session_id, {
+      timeoutMs: 30_000,
+      initialDelayMs: 10,
+      signal: controller.signal,
+      onPoll: () => { polls += 1; if (polls === 1) controller.abort(new Error('user cancelled')); },
+    });
     await assert.rejects(pending, (err) => err?.message === 'user cancelled' || err?.name === 'AbortError');
   } finally {
     await slow.close();

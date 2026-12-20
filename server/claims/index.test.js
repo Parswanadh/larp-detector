@@ -416,21 +416,26 @@ test('escalation past CLAIMS_ESCALATE_TIMEOUT_MS keeps the fast verdict instead 
   const prev = process.env.CLAIMS_ESCALATE_TIMEOUT_MS;
   process.env.CLAIMS_ESCALATE_TIMEOUT_MS = '40';
   try {
+    let strongDone = false;
     const ai = makeFake({
       claims: [claim('The moon is made of cheese')],
       verify: { verdict: 'contradicted', confidence: 0.7, correction: 'The moon is rock.', rationale: 'Well established.' },
       strong: async () => {
         await sleep(300);
+        strongDone = true;
         return { verdict: 'supported', confidence: 0.99, correction: '', rationale: 'Late second opinion.' };
       },
     });
     const t0 = Date.now();
     const res = await verifyClaims({ ai, transcript: 'The moon is made of cheese.', models: MODELS });
-    assert.ok(Date.now() - t0 < 250, 'did not wait for the slow escalation');
+    // Event proof (not a wall-clock bound): returned while escalation pending.
+    assert.equal(strongDone, false, 'did not wait for the slow escalation');
+    assert.ok(Date.now() - t0 < 15000, 'did not wait for the slow escalation');
     assert.equal(res.claims[0].verdict, 'contradicted');
     assert.equal(res.claims[0].escalated, false);
     assert.equal(res.claims[0].model, 'fast-model');
-    await sleep(350); // late completion must not mutate the returned result
+    { const t1 = Date.now(); while (!strongDone && Date.now() - t1 < 15000) await sleep(10); }
+    assert.ok(strongDone, 'late escalation should eventually complete'); // late completion must not mutate the returned result
     assert.equal(res.claims[0].verdict, 'contradicted');
   } finally {
     if (prev === undefined) delete process.env.CLAIMS_ESCALATE_TIMEOUT_MS;
