@@ -13,7 +13,7 @@ persistence, limiter, contract drift); deliver `docs/CODE-REVIEW.md` + `qa/revie
 - `docs/CODE-REVIEW.md`: findings table CR-01..CR-19 sorted by severity with verified-by column, §8a hand-calcs, test gaps, prioritised fix list with snippets.
 
 ## In progress
-- Committing + pushing `feat/code-review`, opening PR (final step).
+- Done: committed (`a155870` + status update), pushed `feat/code-review`, PR https://github.com/Parswanadh/larp-detector/pull/21 opened against main (not merged, per instructions).
 
 ## Decisions (and why)
 - CR-01 classified P0 under PRD §8a as written (Σ over enabled rules); flagged explicitly that internal.md doesn't resolve denominator scope and an existing test asserts current behaviour — integrator ruling needed. Reported honestly rather than silently assuming.
