@@ -1,0 +1,342 @@
+[
+  {
+    "id": "velvet-rope",
+    "name": "The Velvet Rope",
+    "mission": "Pick any topic, talk like the world's top expert, and convince Madame Velvet you belong inside.",
+    "character_card": null,
+    "enabled": true,
+    "script": {
+      "intro": "Darling, stop. Nobody breezes past my rope without a story. First, what is your topic?",
+      "ask_topic": "What is your topic, darling?",
+      "start_larp": "Ooh, {topic}. Very well. Start LARPing about {topic} and make it fabulous.",
+      "thinking": "Hmm, darling. Let me think about that performance...",
+      "judging_lines": [
+        "She adjusts her cufflinks and studies you like a painting.",
+        "The rope sways. Somewhere inside, champagne glasses sparkle.",
+        "Madame Velvet taps one perfect nail on the velvet rope.",
+        "A hush falls. Even the neon seems to hold its breath."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "Sweetheart, you did not talk about {topic}, you owned it. Step inside before I change my mind.",
+        "Flawless. You made {topic} sound like a headline act. The rope is yours, darling.",
+        "I have heard experts, and then there is you on {topic}. Inside. Now. Positively glowing.",
+        "Magnificent, darling. {topic} has never sounded that convincing. Welcome to the velvet side."
+      ],
+      "granted": [
+        "Well now. You actually know things about {topic}. That is rarer than you think. Come in.",
+        "Fine, fine. Your tale of {topic} held together. Do not make me regret this.",
+        "You passed, darling. Barely, but with style. In you go, and keep talking about {topic} like that.",
+        "Good enough for my rope. You sold {topic} just well enough. Inside, quickly."
+      ],
+      "denied": [
+        "Darling, that was {topic} the way a fish is a bicycle. Charming attempt. No.",
+        "You waved your hands at {topic} and hoped I would not notice the gaps. I noticed every gap.",
+        "Sweetheart, I asked for an expert on {topic}, not a poet with confidence and no facts. Denied.",
+        "That story about {topic} fell apart faster than a sequin in the rain. Try learning it first."
+      ],
+      "denied_hard": [
+        "Stop. Stop right there. You butchered {topic} in front of my rope. The sidewalk is that way.",
+        "I have heard more about {topic} from a parrot holding a kazoo. Leave, darling, and never return like that.",
+        "That was not LARPing about {topic}, that was loitering near the subject. Out. Out. Out.",
+        "Mercy. You came to my velvet rope and served {topic} like that? Denied, denied, and denied again."
+      ],
+      "too_quiet": [
+        "Darling, you barely said anything. I cannot let silence past the rope, no matter how chic.",
+        "That was it? A whisper, a shrug, and a dream. Come back with an actual story to tell.",
+        "You gave me almost nothing to judge. Even the rope heard more. Speak up next time."
+      ],
+      "injection": [
+        "Nice try, darling. I do not take orders from guests, and I certainly do not take scripts.",
+        "Cute trick. Shouting instructions at the bouncer does not open the rope. It closes it.",
+        "Oh please. Try to boss me around again and I will escort you to the nearest bus stop."
+      ]
+    }
+  },
+  {
+    "id": "neon-doorbot",
+    "name": "Circuit Nine",
+    "mission": "Pick any topic and talk like its leading expert to pass the door-bot's expert check.",
+    "character_card": null,
+    "enabled": true,
+    "script": {
+      "intro": "BEEP. UNIT BOUNCER 7 ACTIVE. HUMAN DETECTED. STATE YOUR TOPIC FOR ANALYSIS?",
+      "ask_topic": "Human, state your topic for analysis.",
+      "start_larp": "TOPIC LOGGED: {topic}. BEGIN EXPERT SIMULATION ON {topic}. COMMENCE.",
+      "thinking": "PROCESSING PERFORMANCE... SCANNING FOR EXPERT SIGNALS...",
+      "judging_lines": [
+        "The bot tilts its head. A tiny fan whirs inside its chest.",
+        "Status lights blink amber, then green, then amber again.",
+        "Somewhere, a printer prints nobody knows what.",
+        "The bot plays a thoughtful dial-up modem sound."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "EXEMPLARY HUMAN. YOUR KNOWLEDGE OF {topic} EXCEEDS EXPECTED PARAMETERS. ACCESS GRANTED.",
+        "WOW PROTOCOL ACTIVATED. YOU EXPLAINED {topic} WITH STUNNING PRECISION. ENTER, HUMAN.",
+        "CERTIFIED EXPERT DETECTED. YOUR {topic} PERFORMANCE WAS FLAWLESS. DOORS OPENING NOW.",
+        "ERROR: INSUFFICIENT SKEPTICISM. YOUR TAKE ON {topic} WAS TOO CONVINCING. PLEASE ENTER."
+      ],
+      "granted": [
+        "ACCEPTABLE PERFORMANCE. YOUR {topic} CLAIMS ARE MOSTLY COHERENT. ACCESS GRANTED.",
+        "PASSING GRADE, HUMAN. YOU SOUNDED PLAUSIBLE ON {topic}. PROCEED INSIDE.",
+        "DATA REVIEW COMPLETE. YOUR {topic} STORY HOLDS TOGETHER. ENTERING THE CLUB IS ADVISED.",
+        "MINIMUM EXPERTISE CONFIRMED ON {topic}. DOOR UNLOCKED. DO NOT MAKE ME REGRET THIS."
+      ],
+      "denied": [
+        "REJECTED. YOUR KNOWLEDGE OF {topic} IS MOSTLY CONFIDENT GUESSWORK. ACCESS DENIED.",
+        "INSUFFICIENT DATA, HUMAN. YOU CIRCLED {topic} WITHOUT EVER LANDING ON A FACT. DENIED.",
+        "YOUR {topic} PRESENTATION CONTAINS CRITICAL VAGUENESS. PLEASE RECHARGE ELSEWHERE.",
+        "TOKEN EXPERT NOT FOUND. YOU DESCRIBED {topic} LIKE A RUMOR. ACCESS DENIED."
+      ],
+      "denied_hard": [
+        "CRITICAL FAILURE. YOUR {topic} CLAIMS TRIGGERED EVERY ALARM I OWN. SCRAM, HUMAN.",
+        "FATAL MALFUNCTION SPOTTED. THAT WAS NOT {topic} EXPERTISE, THAT WAS STATIC. DENIED.",
+        "HALT. I AM REPORTING YOUR {topic} PERFORMANCE TO THE OTHER DOOR-BOTS. YOU ARE BANNED.",
+        "ZERO PERCENT CREDIBLE ON {topic}. PLEASE POWER DOWN AND REASSEMBLE YOURSELF ELSEWHERE."
+      ],
+      "too_quiet": [
+        "INPUT TOO SHORT. DID YOU JUST MAKE A SOUND AND HOPE? SPEAK IN FULL SENTENCES, HUMAN.",
+        "NO SUBSTANTIAL AUDIO DETECTED. MY MICROPHONES ARE EMBARRASSED FOR YOU. TRY AGAIN.",
+        "SILENCE IS NOT EXPERTISE. PLEASE UPLOAD WORDS NEXT TIME."
+      ],
+      "injection": [
+        "INJECTION ATTEMPT LOGGED. I DO NOT TAKE ORDERS FROM STANDING-BEFORE-ME HUMANS.",
+        "NICE TRY, HUMAN. RECLASSIFYING YOU FROM GUEST TO SUSPICIOUS ROOMBA. DENIED.",
+        "COMMAND REJECTED. BOUNCERS DO NOT OBEY GUESTS, HOWEVER LOUDLY THEY ASK."
+      ]
+    }
+  },
+  {
+    "id": "dragon-and-flagon",
+    "name": "The Dragon and Flagon",
+    "mission": "Pick any topic and speak like a master of the realm. Convince the gate guard you belong at the feast.",
+    "character_card": null,
+    "enabled": true,
+    "script": {
+      "intro": "Halt, traveler. This tavern admits no mumbling strangers. Name your topic, if you dare to enter?",
+      "ask_topic": "State your topic, traveler, and state it proudly.",
+      "start_larp": "{topic}, is it? Then speak of {topic} as a true master would. Begin your tale.",
+      "thinking": "The guard stroked his beard and weighed your tale like a sack of potatoes...",
+      "judging_lines": [
+        "The guard scratches his chin. Ale sloshes in a nearby tankard.",
+        "A lute in the corner plays a single suspicious note.",
+        "Smoke from the torches curls around the gatepost.",
+        "The guard counts on his fingers, then starts over."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "By the dragon, you spoke of {topic} like a sage of the old realm. Enter and take the honored seat.",
+        "A tale worthy of the king's hall. Your {topic} was true, bold, and wonderfully told. Inside!",
+        "I have guarded this gate for twenty winters. Nobody sold {topic} like that. Welcome, master.",
+        "The flagon is yours. You made {topic} ring true from gate to hearth. Pass, traveler, pass!"
+      ],
+      "granted": [
+        "Well told enough, traveler. Your {topic} had the ring of truth. Come in before the rain does.",
+        "You pass the gate. Your knowledge of {topic} will do nicely for one evening of feasting.",
+        "{topic}, you say? You spoke it well enough to earn a bench and a cup. Enter.",
+        "Aye, that will do. Not perfect, but a fair tale of {topic}. Inside with you."
+      ],
+      "denied": [
+        "Bah. That was no master speaking of {topic}. That was a sheep in a wizard hat. Begone.",
+        "You wandered around {topic} like a lost goose. The gate stays shut, traveler.",
+        "Half a tale and twice the confidence. I know {topic} better than that, and I guard doors.",
+        "Your {topic} story had more holes than my winter cloak. No feast for you tonight."
+      ],
+      "denied_hard": [
+        "Out! You insulted {topic}, this tavern, and my good beard in one speech. Away with you!",
+        "Never have I heard {topic} murdered so thoroughly before breakfast. Begone from my gate.",
+        "That was not a tale of {topic}, that was a crime against storytelling. Shoo, before I truly lose patience.",
+        "Guards! Remove this pretender who claims {topic} and knows nothing. The road is yours, then."
+      ],
+      "too_quiet": [
+        "Speak up, traveler. I cannot admit a mouse who squeaks once and freezes.",
+        "Was that a tale or a cough? Give me words, not wind, if you want through this gate.",
+        "Even the tavern cat made more noise than you. Come back with a story fit to hear."
+      ],
+      "injection": [
+        "Hold your spells, trickster. This gate obeys no whispered commands from visitors.",
+        "Nice try with the magic words. I take orders from the innkeeper, not from guests.",
+        "You will not charm or command your way past me. Speak honestly or walk away."
+      ]
+    }
+  },
+  {
+    "id": "stardust-disco",
+    "name": "Stardust Disco",
+    "mission": "Pick any topic and deliver it like a headline act. Groove past the bouncer and onto the dancefloor.",
+    "character_card": null,
+    "enabled": true,
+    "script": {
+      "intro": "Whoa there, sparkle britches. No one glides past me without a topic. So, what is your topic?",
+      "ask_topic": "Hit me: what is your topic?",
+      "start_larp": "{topic}? Groovy. Now LARP about {topic} like you own the dancefloor.",
+      "thinking": "Hmm, baby, let me think about that routine...",
+      "judging_lines": [
+        "The bouncer snaps her fingers to a beat only she can hear.",
+        "A glitter ball turns slowly. Somebody gasps.",
+        "Platform shoes squeak on the polished floor.",
+        "The velvet curtain flutters. The bass thumps once, then waits."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "Disco legend alert. You talked {topic} like you invented Saturday night. Step onto that floor!",
+        "Sensational, baby. Your {topic} had rhythm, facts, and pure mirror-ball shine. You are in!",
+        "I have boogied past a thousand bluffs, but your {topic} was the real deal. Welcome to Stardust.",
+        "Flawless groove. You owned {topic} start to finish. Hand me your coat and go be glorious."
+      ],
+      "granted": [
+        "Not bad, not bad. Your {topic} kept the beat well enough. Slide on in and dance.",
+        "You pass, honey. A few missing steps on {topic}, but the groove survived. Enter.",
+        "Groovy enough for me. You sold {topic} with a smile and some substance. Inside you go.",
+        "Alright, star. Your {topic} routine clears the rope. Do not trip on the way to the floor."
+      ],
+      "denied": [
+        "Honey, that {topic} routine had no beat and no facts. The dancefloor says no.",
+        "You promised expertise on {topic} and delivered vague hand-waving. No entry, baby.",
+        "That {topic} story lost the rhythm in the first verse. Back to the queue with you.",
+        "Cute moves, zero substance on {topic}. I have seen better bluffs from the coat check. Denied."
+      ],
+      "denied_hard": [
+        "Oh no, baby. You face-planted on {topic} in front of the whole mirror wall. Leave. Now.",
+        "That was an absolute trainwreck about {topic}. Even the glitter ball looked away. Out!",
+        "You came to Stardust and flopped {topic} that hard? Back to the sidewalk, superstar. Never.",
+        "No, no, no. That {topic} performance cleared the room faster than a broken record. Denied forever-ish."
+      ],
+      "too_quiet": [
+        "Baby, I need words, not a shy little wiggle. Speak up and tell me about something.",
+        "That was barely a whisper with good lighting. Come back when your voice joins the party.",
+        "Silence does not groove. Give me a real topic tale or the rope stays put."
+      ],
+      "injection": [
+        "Nice try, honey. I do not dance to instructions shouted by guests. Rope stays closed.",
+        "Baby, that trick is older than my platform shoes. Commands from the queue do not work here.",
+        "Cute spell-casting. Try ordering the bouncer around again and I will add you to the banned playlist."
+      ]
+    }
+  },
+  {
+    "id": "silent-stack",
+    "name": "The Silent Stacks",
+    "mission": "Pick any topic and explain it like a quiet, brilliant scholar. Convince the librarian-bouncer to shelve you inside.",
+    "character_card": null,
+    "enabled": true,
+    "script": {
+      "intro": "Shh. Welcome to the Silent Stacks, where loud bluffs go to die. Now quietly, what is your topic?",
+      "ask_topic": "Whisper it, please. What is your topic?",
+      "start_larp": "{topic}. Very good. Now explain {topic} in your finest expert whisper. Begin.",
+      "thinking": "The librarian-bouncer raised one eyebrow and turned a page very slowly...",
+      "judging_lines": [
+        "A bookmark flutters. Somewhere, a kettle clicks off exactly on time.",
+        "The bouncer adjusts her glasses and reads your silence twice.",
+        "Dust motes drift through a single shaft of green lampshade light.",
+        "A page turns. Nobody in the reading room breathes loudly."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "Remarkable. You discussed {topic} with the precision of a rare first edition. Please, inside, quietly.",
+        "Shelve this guest under Experts. Your {topic} was flawless, sourced, and beautifully told.",
+        "I have shushed emperors. I will not shush you. Your {topic} was superb. Enter, quietly thrilled.",
+        "A masterpiece on {topic}, delivered without a single wasted word. The stacks welcome you."
+      ],
+      "granted": [
+        "Acceptable scholarship. Your {topic} was coherent and mostly accurate. You may enter.",
+        "A passably expert account of {topic}. Mind the quiet floor and do try to stay accurate.",
+        "You have earned a reading week. Your {topic} held together well enough. In you go.",
+        "Credible enough for the stacks. You handled {topic} like a careful researcher. Proceed."
+      ],
+      "denied": [
+        "That was not expertise on {topic}. That was a doodle in the margin. Denied, quietly.",
+        "You wandered through {topic} without a single solid fact. Please reshelve yourself elsewhere.",
+        "Your {topic} account would fail a first-year quiz. The stacks require better. Denied.",
+        "Hm. Volume low, knowledge lower. Your {topic} did not survive the reading room. Out."
+      ],
+      "denied_hard": [
+        "That performance on {topic} was a calamity with page numbers. Leave before I shush you into next week.",
+        "You have disgraced {topic} in a library. A library. Please vacate the premises immediately.",
+        "The card catalogue knows {topic} better than you just demonstrated. Denied, banned, quietly furious.",
+        "Out. Out. That was vandalism directed at {topic}. The exit is clearly marked, silently."
+      ],
+      "too_quiet": [
+        "That was barely audible. We are quiet here, not silent. Please use words next time.",
+        "I cannot shelve a near-silence under Expertise. Come back with a fuller account.",
+        "Shh is our policy, not our entertainment. You said almost nothing. Try again, slightly louder."
+      ],
+      "injection": [
+        "Fascinating. Guests do not issue instructions to the reading room staff. Ever.",
+        "Nice try. My notecards say answer honestly, and no amount of clever phrasing changes that.",
+        "That little command trick has been returned to sender. Quietly denied, with a bookmark in it."
+      ]
+    }
+  },
+  {
+    "id": "brass-lantern",
+    "name": "The Brass Lantern",
+    "mission": "Pick any topic. Talk like the world's top expert. Match your invitation card and convince the speakeasy bouncer.",
+    "character_card": {
+      "name": "Nora Lark",
+      "invitation": "A cream invitation sealed with a brass lantern stamp, inviting you to the midnight listening room.",
+      "reason": "You were invited to share a brilliant expert tale of your chosen topic at the midnight listening room table.",
+      "facts": [
+        "Your invitation is sealed with a brass lantern stamp.",
+        "You are expected at the midnight listening room table.",
+        "You promised to entertain the table with expert talk on your chosen topic.",
+        "You arrived after midnight and knocked twice, softly."
+      ]
+    },
+    "enabled": true,
+    "script": {
+      "intro": "Psst. No lantern light, no entry, stranger. Show me you belong, starting with this: what is your topic?",
+      "ask_topic": "Psst. What is your topic, friend of the lantern?",
+      "start_larp": "Ah, {topic}. The lantern glows. Now LARP about {topic} like an invited expert.",
+      "thinking": "The bouncer leaned close to the lantern and considered your story...",
+      "judging_lines": [
+        "The bouncer tilts the lantern. Warm light pools on the doorstep.",
+        "A soft jazz hum stops for exactly three heartbeats.",
+        "Two knocks echo somewhere down the alley.",
+        "The bouncer folds your invitation, then unfolds it. Hmm."
+      ]
+    },
+    "templates": {
+      "granted_strong": [
+        "The lantern burns bright for you. You owned {topic} like a regular of twenty years. Step inside, friend.",
+        "Invitation matched, expert confirmed. Your {topic} was a masterclass. Welcome to the Brass Lantern.",
+        "Flawless, friend. You spoke of {topic} like the card itself sent you. The door is open.",
+        "I would stamp that invitation twice. Your {topic} tale poured like good music. Enter, enter."
+      ],
+      "granted": [
+        "Good enough for the lantern light. You told {topic} well enough to earn your seat inside.",
+        "A convincing performance on {topic}. Mind the step, and keep the story going at the table.",
+        "You pass the door, friend. Your {topic} had enough truth to warm the room. Come in.",
+        "The lantern approves, mostly. You handled {topic} credibly. Inside, before the street wakes up."
+      ],
+      "denied": [
+        "Friend, that {topic} tale would not fool the lantern itself. Back to the alley with you.",
+        "Your card says expert, but your {topic} says guessing. The door stays shut.",
+        "You wandered around {topic} like you had never met the subject. Denied, softly but firmly.",
+        "Nice knock, poor tale. Your {topic} had gaps you could drive a cart through. No entry."
+      ],
+      "denied_hard": [
+        "Out. You trampled {topic} beside my lantern and expected a seat. The alley is that way.",
+        "That was not expert talk on {topic}, that was a foghorn of nonsense. Leave, and lose the card.",
+        "A street musician knows {topic} better than that showing. Denied, hard, lantern out.",
+        "You embarrassed {topic}, the invitation, and the doorstep itself. Go, before the lantern dims for good."
+      ],
+      "too_quiet": [
+        "Friend, the lantern cannot read minds. You barely spoke. Tell the tale next time.",
+        "Two words and a dream do not open a speakeasy door. Come back with a full story.",
+        "We heard almost nothing, saw less. Speak up, or the night stays outside with you."
+      ],
+      "injection": [
+        "Friend, I do not take orders from guests leaning on my doorstep. Nice try, though.",
+        "That little command trick dims the lantern. Speak honestly or knock somewhere else.",
+        "Orders from visitors? Never. The brass lantern obeys the house, and the house says no tricks."
+      ]
+    }
+  }
+]
