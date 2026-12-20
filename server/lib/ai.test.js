@@ -197,6 +197,24 @@ test('transcribe: multipart form (model/prompt/keywords/languages/file) parsed r
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('transcribe: identical clip bytes hit the cache (no second API call)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ai-test-'));
+  try {
+    const p1 = join(dir, 'one.wav'); const p2 = join(dir, 'two.wav');
+    await writeFile(p1, 'same-audio-bytes'); await writeFile(p2, 'same-audio-bytes');
+    let calls = 0;
+    const fetchImpl = async () => { calls++; return jsonRes({ text: 'cached words', languages: [{ code: 'en' }] }); };
+    const ai = fast({ fetchImpl });
+    const a = await ai.transcribe({ filePath: p1, prompt: 'keep fillers' });
+    const b = await ai.transcribe({ filePath: p2, prompt: 'keep fillers' });
+    assert.equal(a.text, 'cached words'); assert.equal(b.text, 'cached words');
+    assert.equal(calls, 1, 'second identical clip must not re-call the API');
+    // different prompt -> different cache key -> a real call
+    await ai.transcribe({ filePath: p1, prompt: 'other prompt' });
+    assert.equal(calls, 2);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 const hungBodyRes = () => ({
   ok: true, status: 200, headers: new Headers(),
   text: () => new Promise(() => {}), // never settles, ignores abort signal
