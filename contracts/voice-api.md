@@ -32,6 +32,12 @@ lines (not hardcoded), LOW latency, video still sent, show the score, access onl
 - `GET /api/sessions/:id/result` when `status:"done"` adds: `score` (int 0–100, **convincingness = 100 − round(bluff_score)**, higher is better), `required`
   (int, minimum `score` to be let in = `100 − access_threshold`), `access` unchanged (**granted iff score ≥ required**, i.e. bluff_score < access_threshold; unchanged server-side decision, injection still forces denied),
   `review_line` now generated (see below) with template fallback. `Server-Timing` header on every `/result`.
+  **Additive (score consistency):** `decision_reason: "score"|"injection"|"no_speech"|"override"` is also returned on `done`.
+  The reported `score` is clamped so **denied ⇒ score < required** always holds (forced denials by injection or
+  rule override report `min(score, required−1)`; no-speech reports `score: 0` with `decision_reason:"no_speech"`;
+  injection reports `decision_reason:"injection"`). Only the response mapping changes — stored reports/decisions
+  are untouched, `voice_cue` is built from the clamped numbers, and nothing reveals the rubric beyond the
+  already-public score/required.
 - Review line: generated **concurrently with judging** (right after transcription: two candidate one-liners — "let in" and "turned away" — in persona, referencing what the player said, ≤ 30 words,
   casual; the server picks the one matching the server-made decision; templates remain the fallback). The model never decides access.
 - `/result` while processing keeps `stage` (`queued|transcribing|judging`) and `queue_position`.

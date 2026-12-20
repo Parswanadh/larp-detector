@@ -1,0 +1,34 @@
+# larp-detector named Cloudflare Tunnel — systemd USER unit (template).
+# Rendered by ops/install-autostart.sh: @REPO_ROOT@ is replaced with the
+# absolute path of the current checkout. Do not install this file directly.
+#
+# Foreground mode is deliberate: systemd owns the main pid (no nohup/setsid
+# daemonising, no data/cloudflared/tunnel.pid under systemd). The runner
+# still guarantees isolation from any other cloudflared setup on this
+# machine: it uses an explicit --config (<repo>/data/cloudflared/larp.yml,
+# generated from this tunnel's own credentials file) and a throw-away HOME,
+# so ~/.cloudflared/config.yml is never read. See ops/tunnel-named-run.sh.
+[Unit]
+Description=larp-detector named tunnel (cloudflared, isolated HOME)
+After=network-online.target larp-server.service
+Wants=network-online.target larp-server.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+EnvironmentFile=-@REPO_ROOT@/.env
+ExecStart=@REPO_ROOT@/ops/tunnel-named-run.sh foreground
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=@REPO_ROOT@/data/cloudflared @REPO_ROOT@/data/logs
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

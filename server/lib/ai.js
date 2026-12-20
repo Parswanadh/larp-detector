@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import { MODELS } from './models.js';
 import { resolveAiTimeouts } from './config.js';
@@ -89,8 +90,16 @@ export function createAi({
   const maxRetries = Number.isFinite(retries) ? Math.max(0, Math.floor(retries)) : 2;
   const sleep = sleepImpl || ((ms, signal) => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new AiError('aborted', { code: 'aborted', retryable: false })); return; }
-    const onAbort = () => { clearTimeout(timer); reject(new AiError('aborted', { code: 'aborted', retryable: false })); };
-    const timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { if (timer) clearTimeout(timer); reject(new AiError('aborted', { code: 'aborted', retryable: false })); };
+    // R2-05: Infinity means "no timeout": never schedule it (Node clamps
+    // setTimeout(Infinity) to ~1ms, instantly timing out every attempt).
+    // A non-finite sleep simply waits until the caller aborts.
+    let timer = null;
+    if (Number.isFinite(ms) && ms > 0) {
+      timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, ms);
+    } else if (Number.isFinite(ms)) {
+      resolve(); return;
+    }
     signal?.addEventListener?.('abort', onAbort, { once: true });
   }));
 
@@ -105,6 +114,23 @@ export function createAi({
     if (!apiKey || !String(apiKey).trim()) {
       throw new AiError('missing API key', { code: 'missing_api_key', retryable: false });
     }
+  }
+
+  // Identical-clip transcription cache (bounded, in-memory, per client):
+  // replays/retries of the same audio bytes + prompt skip a ~1.5–3.5s API
+  // round-trip. Keyed by content hash — only the transcript text is kept,
+  // never the audio. Disable with AI_TRANSCRIBE_CACHE=0.
+  const transcribeCacheOn = process.env.AI_TRANSCRIBE_CACHE !== '0';
+  const transcribeCache = new Map();
+  const TRANSCRIBE_CACHE_MAX = 16;
+  function transcribeCacheKey(bytes, model, prompt, keywords, languages) {
+    const h = createHash('sha256');
+    h.update(model); h.update('\0');
+    h.update(String(prompt ?? '')); h.update('\0');
+    h.update(JSON.stringify(keywords ?? null)); h.update('\0');
+    h.update(JSON.stringify(languages ?? null)); h.update('\0');
+    h.update(bytes);
+    return h.digest('hex');
   }
 
   const isAbortErr = (e) => e?.name === 'AbortError' || e?.code === 'aborted';
@@ -160,7 +186,12 @@ export function createAi({
       const attemptMs = Math.min(resolved.timeoutMs, remainingMs);
       const controller = new AbortController();
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, attemptMs);
+      // R2-05: attemptMs is Infinity when timeouts are disabled (explicit
+      // Infinity timeout/totalTimeout). setTimeout(Infinity) is clamped to
+      // ~1ms by Node, so only schedule a timer for finite budgets.
+      const timer = Number.isFinite(attemptMs)
+        ? setTimeout(() => { timedOut = true; controller.abort(); }, attemptMs)
+        : null;
       const onExternalAbort = () => controller.abort();
       externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
       let cleaned = false;
@@ -334,6 +365,16 @@ export function createAi({
     const filename = basename(filePath) || 'audio.wav';
     const model = MODELS.transcribe;
 
+    let cacheKey = null;
+    if (transcribeCacheOn) {
+      cacheKey = transcribeCacheKey(bytes, model, prompt, keywords, languages);
+      const hit = transcribeCache.get(cacheKey);
+      if (hit) {
+        if (signal?.aborted) throw new AiError('aborted', { code: 'aborted', retryable: false });
+        return { text: hit.text, languages: hit.languages.map((l) => ({ ...l })), latency_ms: Date.now() - started, model: hit.model };
+      }
+    }
+
     const makeForm = () => {
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: mime }), filename);
@@ -363,7 +404,14 @@ export function createAi({
     } else if (typeof data?.language === 'string' && data.language) {
       langs = [{ code: data.language }];
     }
-    return { text, languages: langs, latency_ms: Date.now() - started, model: data?.model || model };
+    const result = { text, languages: langs, latency_ms: Date.now() - started, model: data?.model || model };
+    if (cacheKey && text.trim()) {
+      transcribeCache.set(cacheKey, { text, languages: langs.map((l) => ({ ...l })), model: result.model });
+      while (transcribeCache.size > TRANSCRIBE_CACHE_MAX) {
+        transcribeCache.delete(transcribeCache.keys().next().value);
+      }
+    }
+    return result;
   }
 
   return { transcribe, respond };

@@ -120,7 +120,7 @@ test('ai: per-attempt timeout covers hung BODY read (fix verified)', async () =>
   await assert.rejects(ai.respond({ model: 'm', input: 'x' }), (e) => e.code === 'timeout');
   assert.ok(Date.now() - t0 < 1500);
 });
-test('R2-05 ai: explicit Infinity timeouts must disable, not instantly time out', { todo: 'R2-05 parseTimeoutMs allows Infinity; setTimeout(Infinity) is clamped to ~1ms (TimeoutOverflowWarning) so every attempt instantly times out' }, async () => {
+test('R2-05 ai: explicit Infinity timeouts must disable, not instantly time out', async () => {
   // Deterministic (no wall-clock race): fake timers control every timeout
   // the client can schedule, and the fetch hangs forever. Flush microtasks
   // only, then advance the fake clock far past any real budget — with

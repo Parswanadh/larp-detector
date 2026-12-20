@@ -12,11 +12,12 @@ import { createGreetingPool } from '../voice/greeting-pool.js';
 import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
 import { createTts } from '../voice/tts.js';
 import { streamSpeak } from '../voice/speak-handler.js';
-import { record as recordLatency, latencySnapshot } from '../voice/metrics.js';
+import { record as recordLatency, latencySnapshot, recordFactcheck } from '../voice/metrics.js';
+import { createFactcheckTracker, runFactcheck, FACTCHECK_DEFAULT_TIMEOUT_MS } from '../voice/factcheck.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
-  extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
+  extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, reviewLineFacts, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 import { pickBand } from '../scoring/decide.js';
 
 const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
@@ -24,6 +25,37 @@ const isObj = v => v!==null && typeof v==='object' && !Array.isArray(v);
 const bad = (details)=>validationFailed(details);
 
 function decodeSeg(s){ try{return decodeURIComponent(s);}catch{throw notFound();} }
+
+/**
+ * Result score mapping (additive): keeps `granted iff score >= required`
+ * true AND guarantees `denied => score < required`. Forced denials
+ * (injection / no-speech / other override) clamp the REPORTED score only —
+ * the stored report/decision is never changed, and nothing about the rubric
+ * is exposed beyond the already-public score/required numbers.
+ * decision_reason derives from the stored report JSON: injection.detected /
+ * band 'injection' => 'injection'; band 'too_quiet' / verdict
+ * 'insufficient_data' => 'no_speech' (score 0); denied despite a passing
+ * bluff score => 'override'; otherwise 'score'.
+ */
+export function decisionForResult({ access, bluffScore, threshold, report } = {}) {
+  const bluff = Number.isFinite(Number(bluffScore)) ? Number(bluffScore) : 100;
+  const th = Number.isFinite(Number(threshold)) ? Number(threshold) : 50;
+  const required = Math.min(100, Math.max(0, 100 - th));
+  let score = Math.min(100, Math.max(0, 100 - Math.round(bluff)));
+  const rj = report && typeof report === 'object' ? report : {};
+  const injection = rj.injection?.detected === true || rj.band === 'injection';
+  const noSpeech = rj.band === 'too_quiet' || rj.verdict === 'insufficient_data';
+  let decision_reason;
+  if (access === 'denied' && injection) decision_reason = 'injection';
+  else if (access === 'denied' && noSpeech) decision_reason = 'no_speech';
+  else if (access === 'denied' && bluff < th) decision_reason = 'override';
+  else decision_reason = 'score';
+  if (access === 'denied') {
+    if (decision_reason === 'no_speech') score = 0;
+    else if (score >= required) score = Math.max(0, Math.min(score, required - 1));
+  }
+  return { score, required, decision_reason };
+}
 
 async function readJsonOptional(req, {required=false}={}) {
   // bounded read (reuse simple)
@@ -230,6 +262,18 @@ export function createGameHandler(opts={}) {
   // Default 20/min/IP (tighter than the general 120; set EXPENSIVE_RATE_LIMIT=10 in production).
   const expensiveLimiter = new RateLimiter(opts.expensiveRateLimit || { limit: opts.expensiveLimit ?? (Number(process.env.EXPENSIVE_RATE_LIMIT)||20), windowMs: 60_000 });
   expensiveLimiter.start(opts.rateLimitPruneMs || 60000);
+  // Live factcheck has its OWN bucket (like result polling): a pitch burst
+  // must not eat the general 120/min bucket, and factcheck bursts must not
+  // starve other routes. Default 40/min/IP (FACTCHECK_RATE_LIMIT env).
+  const factcheckLimiter = new RateLimiter(opts.factcheckRateLimit || { limit: opts.factcheckLimit ?? (Number(process.env.FACTCHECK_RATE_LIMIT)||40), windowMs: 60_000 });
+  factcheckLimiter.start(opts.rateLimitPruneMs || 60000);
+  const factcheckTracker = opts.factcheckTracker || deps.factcheckTracker || createFactcheckTracker({
+    now: opts.factcheckNow || deps.factcheckNow,
+  });
+  const factcheckTimeoutMs = () => {
+    const v = opts.factcheckTimeoutMs ?? deps.factcheckTimeoutMs ?? Number(process.env.FACTCHECK_TIMEOUT_MS);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : FACTCHECK_DEFAULT_TIMEOUT_MS;
+  };
   const checkExpensive = async (req) => {
     const rl = expensiveLimiter.check(clientIp(req));
     if (!rl.ok) { /* Retry-After preserved by caller via header below */ }
@@ -293,6 +337,7 @@ export function createGameHandler(opts={}) {
   async function deleteSessionRow(id){
     const row=getSessionRow(id); if(!row) return;
     for (const t of sessionLineTexts(db, id)) evictTtsText(t);
+    try { factcheckTracker.forget?.(id); } catch {}
     await removeSessionFiles(row);
     db.prepare('DELETE FROM sessions WHERE id=?').run(id); // session_lines cascade
   }
@@ -381,11 +426,14 @@ export function createGameHandler(opts={}) {
       checkJobDeadline();
       jobStage.set(sessionId,'judging');
       // Review lines start NOW, concurrently with judging (zero added latency
-      // in the common case). The model never decides access: we pick a line
-      // only after the server/judge decision below, and never wait >~1s for it.
+      // in the common case; no post-judge facts are knowable yet). The model
+      // never decides access: we pick a line only after the server/judge
+      // decision below, within the judge-end + <=500ms race (see below).
+      let reviewLinesSettled = false;
       const reviewLinesPromise = Promise.resolve()
         .then(() => linesImpl.generateReviewLines({ ai, transcript, topic: row.topic||'', scenario, models }))
-        .catch(() => ({ granted: null, denied: null }));
+        .catch(() => ({ granted: null, denied: null }))
+        .then((v) => { reviewLinesSettled = true; return v; });
       reviewLinesPromise.catch(() => {});
       const tj=Date.now();
       const judged = await withTimeout(judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models}), stepTimeoutMs, 'judgeEncounter');
@@ -405,15 +453,36 @@ export function createGameHandler(opts={}) {
       let review_line = judged?.review_line;
       if(!review_line && scenario) review_line=renderTemplate(scenario,band,row.topic||'',sessionId);
       review_line=String(review_line||'').replace(/\s+/g,' ').trim().slice(0,240);
-      // Generated line (matching the already-made decision) wins; on failure /
-      // late finish (>1s past judge) keep the deterministic template above.
+      // Generated line (matching the already-made decision) wins. Post-judge
+      // facts (score/required/direction/highlights, reviewLineFacts — PLAYFUL
+      // v2) are only knowable NOW, so one facts-conditioned generation races
+      // at judge-end + <=500ms; late/empty falls back to the concurrent
+      // (pre-judge, no-facts) lines if settled, else the template above.
       if (!['injection','too_quiet'].includes(band)) {
-        try {
-          const cand = await withTimeout(reviewLinesPromise, 1000, 'reviewLines');
+        const cleanPicked = (cand) => {
           const picked = access === 'granted' ? cand?.granted : cand?.denied;
           const cleaned = picked ? String(picked).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,240) : '';
-          if (cleaned && /[\p{L}\p{N}]/u.test(cleaned)) review_line = cleaned;
+          return cleaned && /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
+        };
+        let pickedLine = '';
+        try {
+          const facts = reviewLineFacts(judged, threshold);
+          const tJudgeEnd = Date.now();
+          if (facts) {
+            const factsPromise = Promise.resolve()
+              .then(() => linesImpl.generateReviewLines({ ai, transcript, topic: row.topic||'', scenario, models, facts }))
+              .catch(() => ({ granted: null, denied: null }));
+            factsPromise.catch(() => {});
+            const fcand = await withTimeout(factsPromise, 500, 'reviewLinesFacts').catch(() => null);
+            pickedLine = cleanPicked(fcand);
+          }
+          if (!pickedLine && reviewLinesSettled) pickedLine = cleanPicked(await reviewLinesPromise.catch(() => null));
+          if (!pickedLine) {
+            const remaining = 500 - (Date.now() - tJudgeEnd);
+            if (remaining > 0) pickedLine = cleanPicked(await withTimeout(reviewLinesPromise, remaining, 'reviewLines').catch(() => null));
+          }
         } catch { /* template fallback */ }
+        if (pickedLine) review_line = pickedLine;
       }
       const highlights=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>sanitizeTopicLocal(String(h)).slice(0,120)).filter(Boolean);
       // note sanitizeTopicLocal caps 60; highlights need 120 - redo plain:
@@ -519,7 +588,7 @@ export function createGameHandler(opts={}) {
   async function close(){
     try { greetingPool.stop?.(); } catch {}
     try { warmTimer.stop(); } catch {}
-    clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop(); pollLimiter.stop();
+    clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop(); pollLimiter.stop(); factcheckLimiter.stop();
     await queue.close(5000).catch(()=>{});
   }
 
@@ -552,7 +621,10 @@ export function createGameHandler(opts={}) {
       // GET .../result polling uses its own generous bucket (load finding 3);
       // every other sessions route stays on the tight general bucket.
       const isResultPoll = method==='GET' && rest.length===3 && rest[2]==='result';
-      const rl=(isResultPoll ? pollLimiter : limiter).check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+      const isFactcheckReq = method==='POST' && rest.length===3 && rest[2]==='factcheck';
+      // Factcheck is charged ONLY to its own bucket (checked in its route),
+      // never to the general bucket — virtual exemption like result polling.
+      const rl = isFactcheckReq ? { ok: true } : (isResultPoll ? pollLimiter : limiter).check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
       if(rest.length===1 && method==='POST'){
         const _tCreate0=Date.now();
         const body=await readJsonOptional(req);
@@ -604,11 +676,10 @@ export function createGameHandler(opts={}) {
             res.setHeader('Cache-Control','no-store');
             const bluff=Number(rj.bluff_score ?? rep.bluff_score ?? 100);
             const thUsed=Number(rj.threshold ?? getThreshold(db));
-            const score=100-Math.round(bluff);
-            const required=100-thUsed;
+            const { score, required, decision_reason } = decisionForResult({ access: rep.access, bluffScore: bluff, threshold: thUsed, report: rj });
             const tm=rj.timings_ms||{};
             res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
-            return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
+            return sendJson(res,200,{status:'done',access:rep.access,score,required,decision_reason,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
           throw notFound('Session not found');
@@ -821,6 +892,37 @@ export function createGameHandler(opts={}) {
           webrtc_url: WEBRTC_URL,
         });
       }
+      if(rest.length===3 && rest[2]==='factcheck' && method==='POST'){
+        // Live factcheck (docs/voice/LIVE-FACTCHECK.md): session-bound JSON,
+        // own 40/min/IP bucket. Never 5xx on AI trouble (degraded 200),
+        // never decides access, never affects the batch score.
+        const frl=factcheckLimiter.check(clientIp(req));
+        if(!frl.ok){ res.setHeader('Retry-After',String(frl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+        const sessionId=rest[1];
+        let row;
+        try { row=requireSession(sessionId); }
+        catch(e){ if(e?.status===410) throw notFound('Session not found'); throw e; }
+        if(['done','error'].includes(row.status)){ await drainRaw(req).catch(()=>{}); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        const ct=String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+        if(ct!=='application/json'){ await drainRaw(req).catch(()=>{}); throw new ApiError(415,'unsupported_media_type',`Unsupported media type: ${ct||'(none)'}`); }
+        const body=await readJsonOptional(req,{required:true});
+        const errors=[];
+        for(const k of Object.keys(body)) if(k!=='text'&&k!=='seq'&&k!=='topic') errors.push({field:k,message:'unknown field'});
+        if(typeof body.text!=='string') errors.push({field:'text',message:'must be a string 8-600 characters'});
+        else { const n=[...body.text].length; if(n<8||n>600) errors.push({field:'text',message:'must be a string 8-600 characters'}); }
+        if(!Number.isInteger(body.seq)||body.seq<0) errors.push({field:'seq',message:'must be an integer >= 0'});
+        if(errors.length) throw bad(errors);
+        // Stored topic only — any client-sent `topic` field is ignored.
+        const storedTopic=row.topic||'';
+        const models0=await resolveModels(deps.models||opts.models).catch(()=>null);
+        const model=process.env.FACTCHECK_MODEL||models0?.fast||'gpt-6-luna';
+        const _t0=Date.now();
+        const result=await runFactcheck({ ai, model, topic: storedTopic, text: body.text, timeoutMs: factcheckTimeoutMs(), tracker: factcheckTracker, sessionId });
+        const latencyMs=Date.now()-_t0;
+        recordFactcheck(latencyMs);
+        res.setHeader('Server-Timing', serverTiming([['factcheck',latencyMs],['total',latencyMs]]));
+        return sendJson(res,200,{ seq: body.seq, checks: result.checks, interject: result.interject, kind: result.kind, cue: result.cue, latency_ms: latencyMs, degraded: result.degraded });
+      }
       if(rest.length===3 && rest[2]==='speak' && method==='POST'){
         const erl=await checkExpensive(req);
         if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
@@ -965,6 +1067,6 @@ export function createGameHandler(opts={}) {
     }
     return false;
   }
-  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter, greetingPool};
+  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter, greetingPool, factcheckLimiter, factcheckTracker};
 }
 export { validateScenarioObject };

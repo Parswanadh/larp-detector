@@ -187,6 +187,36 @@ test('scoreRules: many rules shard into parallel calls, merged in rubric order',
   assert.ok(out.error === undefined, 'no top-level error when all shards succeed');
 });
 
+test('scoreRules: hedge duplicates a slow shard and takes the first valid result', async () => {
+  const prev = process.env.RULES_HEDGE_MS;
+  process.env.RULES_HEDGE_MS = '30';
+  try {
+    let n = 0;
+    const ai = fakeAi(async (args) => {
+      n += 1;
+      if (n === 1) {
+        // Slow first attempt: only finishes if nobody aborts it.
+        await new Promise((r) => setTimeout(r, 400));
+        args.signal?.throwIfAborted?.();
+      }
+      return {
+        json: { summary: 'Hedged.', rule_scores: [entry('vague-no-specifics', 0.6, 0.8), entry('hesitation', 0.2, 0.4)] },
+        usage: { input_tokens: 3, output_tokens: 4 },
+      };
+    });
+    const t0 = Date.now();
+    const out = await scoreRules({ ai, transcript: TRANSCRIPT, topic: 'LLMs', rules: RULES });
+    const elapsed = Date.now() - t0;
+    assert.equal(ai.calls.length, 2, 'slow shard must be hedged with one duplicate');
+    assert.ok(elapsed < 300, `hedged result should beat the slow attempt (${elapsed}ms)`);
+    assert.equal(out.rule_scores[0].score, 0.6);
+    assert.equal(out.error, undefined);
+  } finally {
+    if (prev === undefined) delete process.env.RULES_HEDGE_MS;
+    else process.env.RULES_HEDGE_MS = prev;
+  }
+});
+
 test('scoreRules: RULES_SHARDS=1 restores the single-call path', async () => {
   const prev = process.env.RULES_SHARDS;
   process.env.RULES_SHARDS = '1';

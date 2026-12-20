@@ -111,7 +111,9 @@ describe('openapi.yaml structural sanity', () => {
     }
   });
   test('documented routes cover required set', () => {
-    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}/speak', '/api/sessions/{sessionId}/realtime', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
+    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}/speak', '/api/sessions/{sessionId}/realtime', '/api/sessions/{sessionId}/factcheck', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
+    assert.ok(spec.components.schemas.FactcheckRequest, 'missing FactcheckRequest');
+    assert.ok(spec.components.schemas.FactcheckResponse, 'missing FactcheckResponse');
     assert.ok(spec.components.schemas.SpeakRequest, 'missing SpeakRequest');
     assert.ok(spec.components.schemas.RealtimeResponse, 'missing RealtimeResponse');
     assert.ok(spec.components.schemas.JsonTopicRequest, 'missing JsonTopicRequest');
@@ -244,6 +246,25 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     assert.equal(jt.status, 200, jt.text);
     assertValid(jt.json, responseSchema('/api/sessions/{sessionId}/topic', 'post', 200), 'json topic');
     assert.equal(jt.json.topic, 'database indexes');
+  });
+  test('POST factcheck live snippet validates FactcheckResponse (fake, challenge cue)', async () => {
+    const created = await call('POST', '/api/sessions', { token: null, body: {} });
+    assert.equal(created.status, 201, created.text);
+    const sid = created.json.session_id;
+    const jt = await call('POST', `/api/sessions/${sid}/topic`, { token: null, body: { topic: 'astronomy', source: 'realtime' } });
+    assert.equal(jt.status, 200, jt.text);
+    const fc = await call('POST', `/api/sessions/${sid}/factcheck`, { token: null, body: { text: 'Honestly the earth is flat and everyone knows it', seq: 3 } });
+    assert.equal(fc.status, 200, fc.text);
+    assertValid(fc.json, responseSchema('/api/sessions/{sessionId}/factcheck', 'post', 200), 'factcheck');
+    assert.equal(fc.json.seq, 3);
+    assert.equal(fc.json.kind, 'challenge');
+    assert.match(fc.json.cue, /^\[LIVE-CHECK:challenge\] /);
+    const bad = await call('POST', `/api/sessions/${sid}/factcheck`, { token: null, body: { text: 'short', seq: 0 } });
+    assert.equal(bad.status, 400);
+    assertValid(bad.json, responseSchema('/api/sessions/{sessionId}/factcheck', 'post', 400), 'factcheck 400');
+    const missing = await call('POST', '/api/sessions/nope-session/factcheck', { token: null, body: { text: 'a perfectly fine snippet here', seq: 0 } });
+    assert.equal(missing.status, 404);
+    assertValid(missing.json, responseSchema('/api/sessions/{sessionId}/factcheck', 'post', 404), 'factcheck 404');
   });
   test('DELETE /api/sessions/{id} 204 idempotent, then result 404', async () => {
     const del = await call('DELETE', `/api/sessions/${sessionId}`, { token: null });

@@ -3,6 +3,9 @@
 //   node ops/latency-check.mjs --base http://127.0.0.1:8808 --runs 5 \
 //     [--topic-clip /path/topic.webm] [--larp-clip /path/expert.webm] \
 //     [--budgets ops/latency-budgets.json] [--out results.json] [--strict]
+//   node ops/latency-check.mjs --base URL --admin-token-file F [--strict]
+//     (read the server's own GET /api/admin/latency rolling metrics instead
+//      of driving clip runs; token is read from F, trimmed, never printed)
 // Env: BASE_URL, LATENCY_RUNS, TOPIC_CLIP, LARP_CLIP, LATENCY_BUDGETS,
 // E2E_CACHE_DIR (default /tmp/opencode/e2e-cache).
 // Steps per run: session create -> greeting speak first byte -> topic clip
@@ -176,6 +179,77 @@ export async function runLatencyCheck({
   return { base: root, runs, steps, stats, errors };
 }
 
+/**
+ * Server-side step names (GET /api/admin/latency) that correspond to the
+ * client-measured budget steps in latency-budgets.json. Budgets without a
+ * single server-side equivalent (verdict_ttfb_ms is judge + TTS) are
+ * intentionally unmapped rather than approximated.
+ */
+export const ADMIN_STEP_ALIASES = {
+  greeting_tts_first_byte_ms: 'tts_ttfb_greeting_ms',
+  topic_reply_ttfb_ms: 'topic_total_ms',
+  verdict_text_ms: 'time_to_result_ms',
+};
+
+/** Read an admin token from a file (trimmed). Never returns/logs contents on error. */
+export async function readAdminTokenFile(path) {
+  let raw;
+  try { raw = await readFile(path, 'utf8'); }
+  catch { throw new Error(`admin token file not readable: ${path}`); }
+  const token = raw.trim();
+  if (!token) throw new Error(`admin token file is empty: ${path}`);
+  return token;
+}
+
+/** Normalise an /api/admin/latency payload to stats keyed by server step name. */
+export function adminStepsToStats(payload) {
+  const stats = {};
+  for (const [step, s] of Object.entries(payload?.steps || {})) {
+    stats[step] = {
+      n: Number(s?.n) || 0,
+      p50: Number.isFinite(s?.p50) ? s.p50 : null,
+      p90: Number.isFinite(s?.p90) ? s.p90 : null,
+      max: Number.isFinite(s?.max) ? s.max : null,
+    };
+  }
+  return stats;
+}
+
+/** Budget stats for admin mode: budget steps filled from their server alias. */
+export function adminBudgetStats(payload, budgets) {
+  const serverStats = adminStepsToStats(payload);
+  const stats = {};
+  for (const step of Object.keys(budgets || {})) {
+    const source = ADMIN_STEP_ALIASES[step] || step;
+    if (serverStats[source]) stats[step] = serverStats[source];
+  }
+  return stats;
+}
+
+export function formatAdminLatency(payload) {
+  const rows = Object.entries(payload?.steps || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([step, s]) => ({ step, n: s?.n ?? 0, p50: s?.p50 ?? null, p90: s?.p90 ?? null, max: s?.max ?? null, budget: null, status: '' }));
+  return formatTable(rows);
+}
+
+/** Fetch GET /api/admin/latency. Token comes from `token` (already read) — never printed. */
+export async function fetchAdminLatency({ base, token, tokenFile, fetchImpl = fetch, timeoutMs = 15000 } = {}) {
+  const root = String(base || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+  const bearer = token || (tokenFile ? await readAdminTokenFile(tokenFile) : null);
+  if (!bearer) throw new Error('no admin token: pass tokenFile or token');
+  const res = await fetchImpl(`${root}/api/admin/latency`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`admin latency HTTP ${res.status}`);
+  const payload = await res.json().catch(() => null);
+  if (!payload || typeof payload.steps !== 'object' || payload.steps === null) {
+    throw new Error('admin latency: unexpected payload (no steps object)');
+  }
+  return payload;
+}
+
 function arg(name, dflt) {
   const i = process.argv.indexOf('--' + name);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
@@ -191,6 +265,20 @@ async function main() {
   const outPath = arg('out', null);
   const strict = process.argv.includes('--strict');
   const budgets = (JSON.parse(await readFile(budgetsPath, 'utf8'))).budgets || {};
+  const adminTokenFile = arg('admin-token-file', process.env.ADMIN_TOKEN_FILE || null);
+
+  if (adminTokenFile) {
+    const payload = await fetchAdminLatency({ base, tokenFile: adminTokenFile });
+    console.log(formatAdminLatency(payload));
+    const rows = evaluateBudgets(adminBudgetStats(payload, budgets), budgets)
+      .map((r) => (r.status === 'no_data' ? { ...r, status: 'SKIP' } : r));
+    console.log('budget steps (server-side aliases; unmapped steps are SKIP, not PASS):');
+    console.log(formatTable(rows));
+    const report = { generatedAt: new Date().toISOString(), base, mode: 'admin-latency', admin: payload, rows };
+    if (outPath) await writeFile(outPath, JSON.stringify(report, null, 2));
+    if (rows.some((r) => r.status === 'FAIL')) process.exit(1);
+    return;
+  }
 
   const result = await runLatencyCheck({ base, runs, topicClip, larpClip });
   const rows = evaluateBudgets(result.stats, budgets);

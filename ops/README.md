@@ -45,6 +45,9 @@ node ops/loadtest.mjs --sessions 20 --concurrency 5
 | `tunnel-named.md` | Step-by-step **named** tunnel on your own domain, incl. what Wrangler can/cannot do, the 100 MB (Free/Pro) proxied-body limit vs our 25 MiB clip cap, and security notes. |
 | `cloudflared/config.example.yml` | Named-tunnel ingress config template (`api.<domain>` → `127.0.0.1:8787`, 404 fallback). |
 | `systemd/larp.service.example` | User unit that runs `ops/start.sh` under systemd (`systemctl --user`). |
+| `systemd/larp-server.service` / `larp-tunnel.service` / `larp-healthcheck.{service,timer}` + `install-autostart.sh` / `healthcheck.sh` | Opt-in autostart after reboot: templates rendered (absolute paths, `EnvironmentFile` referenced, no secrets inlined) by `ops/install-autostart.sh` (default `--dry-run`; `--apply`/`--uninstall`/`status`). See `docs/OPS-AUTOSTART.md`. Nothing is installed by default. |
+| `live-verify.sh` / `live-verify.mjs` | Post-deploy smoke: health, pages + CSP, random scenario, pooled session-create ≤300 ms, streaming `speak` TTFB loopback-vs-public, optional `/api/admin/latency` p50/p90 via `--admin-token-file`. |
+| `latency-check.mjs --admin-token-file F` | Reads the server's own `GET /api/admin/latency` rolling metrics (no clip runs) and evaluates `latency-budgets.json` against matching server steps. |
 | `loadtest.mjs` / `loadtest.test.mjs` | Public-flow load test with per-step latency percentiles + error rates (below). |
 
 ## Load test
