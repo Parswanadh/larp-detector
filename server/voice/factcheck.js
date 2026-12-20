@@ -72,7 +72,12 @@ export function sanitizeFactcheckText(value, max = 160) {
   s = s.replace(/["'`‘’“”«»]/g, '');
   s = s.replace(/[#*_~<>|\\[\]{}()]/g, '');
   s = s.replace(/\s+/g, ' ').trim();
-  if (max != null && max >= 0) s = [...s].slice(0, max).join('').trim();
+  if (max != null && max >= 0 && [...s].length > max) {
+    let cut = [...s].slice(0, max).join('');
+    const lastSpace = cut.lastIndexOf(' ');
+    if (lastSpace >= 20) cut = cut.slice(0, lastSpace); // avoid mid-word truncation in cues
+    s = cut.trim();
+  }
   return s;
 }
 
@@ -137,7 +142,7 @@ export function decideInterjection(checks, text) {
 /** Server-authored cue for the realtime model. Always starts `[LIVE-CHECK:<kind>] `. */
 export function buildFactcheckCue(kind, { claim = '', correction = null, topic = '' } = {}) {
   const claim80 = sanitizeFactcheckText(claim, 80);
-  const corr160 = sanitizeFactcheckText(correction ?? '', 160);
+  const corr160 = sanitizeFactcheckText(correction ?? '', 160).replace(/\.+$/, '');
   if (kind === 'challenge') {
     return `[LIVE-CHECK:challenge] The player just claimed "${claim80}". The true fact: ${corr160}. React as the bouncer in ONE playful line, 15 words max: push back on the claim and hint at the correct fact in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
   }
@@ -268,7 +273,7 @@ export async function checkSnippet({ ai, model, topic = '', text = '', timeoutMs
       instructions: INSTRUCTIONS,
       input,
       schema: { name: FACTCHECK_SCHEMA_NAME, schema: FACTCHECK_SCHEMA },
-      reasoning_effort: 'low',
+      reasoning_effort: 'none',
       max_output_tokens: 300,
       signal,
       timeoutMs: ms,

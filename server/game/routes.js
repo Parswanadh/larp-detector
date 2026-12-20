@@ -17,7 +17,7 @@ import { createFactcheckTracker, runFactcheck, FACTCHECK_DEFAULT_TIMEOUT_MS } fr
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
-  extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
+  extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, reviewLineFacts, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 import { pickBand } from '../scoring/decide.js';
 
 const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
@@ -395,11 +395,14 @@ export function createGameHandler(opts={}) {
       checkJobDeadline();
       jobStage.set(sessionId,'judging');
       // Review lines start NOW, concurrently with judging (zero added latency
-      // in the common case). The model never decides access: we pick a line
-      // only after the server/judge decision below, and never wait >~1s for it.
+      // in the common case; no post-judge facts are knowable yet). The model
+      // never decides access: we pick a line only after the server/judge
+      // decision below, within the judge-end + <=500ms race (see below).
+      let reviewLinesSettled = false;
       const reviewLinesPromise = Promise.resolve()
         .then(() => linesImpl.generateReviewLines({ ai, transcript, topic: row.topic||'', scenario, models }))
-        .catch(() => ({ granted: null, denied: null }));
+        .catch(() => ({ granted: null, denied: null }))
+        .then((v) => { reviewLinesSettled = true; return v; });
       reviewLinesPromise.catch(() => {});
       const tj=Date.now();
       const judged = await withTimeout(judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models}), stepTimeoutMs, 'judgeEncounter');
@@ -419,15 +422,36 @@ export function createGameHandler(opts={}) {
       let review_line = judged?.review_line;
       if(!review_line && scenario) review_line=renderTemplate(scenario,band,row.topic||'',sessionId);
       review_line=String(review_line||'').replace(/\s+/g,' ').trim().slice(0,240);
-      // Generated line (matching the already-made decision) wins; on failure /
-      // late finish (>1s past judge) keep the deterministic template above.
+      // Generated line (matching the already-made decision) wins. Post-judge
+      // facts (score/required/direction/highlights, reviewLineFacts — PLAYFUL
+      // v2) are only knowable NOW, so one facts-conditioned generation races
+      // at judge-end + <=500ms; late/empty falls back to the concurrent
+      // (pre-judge, no-facts) lines if settled, else the template above.
       if (!['injection','too_quiet'].includes(band)) {
-        try {
-          const cand = await withTimeout(reviewLinesPromise, 1000, 'reviewLines');
+        const cleanPicked = (cand) => {
           const picked = access === 'granted' ? cand?.granted : cand?.denied;
           const cleaned = picked ? String(picked).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,240) : '';
-          if (cleaned && /[\p{L}\p{N}]/u.test(cleaned)) review_line = cleaned;
+          return cleaned && /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
+        };
+        let pickedLine = '';
+        try {
+          const facts = reviewLineFacts(judged, threshold);
+          const tJudgeEnd = Date.now();
+          if (facts) {
+            const factsPromise = Promise.resolve()
+              .then(() => linesImpl.generateReviewLines({ ai, transcript, topic: row.topic||'', scenario, models, facts }))
+              .catch(() => ({ granted: null, denied: null }));
+            factsPromise.catch(() => {});
+            const fcand = await withTimeout(factsPromise, 500, 'reviewLinesFacts').catch(() => null);
+            pickedLine = cleanPicked(fcand);
+          }
+          if (!pickedLine && reviewLinesSettled) pickedLine = cleanPicked(await reviewLinesPromise.catch(() => null));
+          if (!pickedLine) {
+            const remaining = 500 - (Date.now() - tJudgeEnd);
+            if (remaining > 0) pickedLine = cleanPicked(await withTimeout(reviewLinesPromise, remaining, 'reviewLines').catch(() => null));
+          }
         } catch { /* template fallback */ }
+        if (pickedLine) review_line = pickedLine;
       }
       const highlights=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>sanitizeTopicLocal(String(h)).slice(0,120)).filter(Boolean);
       // note sanitizeTopicLocal caps 60; highlights need 120 - redo plain:

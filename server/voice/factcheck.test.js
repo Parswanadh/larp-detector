@@ -11,6 +11,7 @@ import {
   createFactcheckTracker, checkSnippet, runFactcheck, snippetWordCount,
 } from './factcheck.js';
 import { latencySnapshot, resetMetrics } from './metrics.js';
+import { reviewLineFacts } from '../game/pipeline.js';
 
 describe('factcheck units', () => {
   test('sanitise strips quotes/control/markdown and redacts instruction phrases', () => {
@@ -319,6 +320,83 @@ describe('factcheck HTTP route (fakes, offline)', () => {
     const del = await fetch(`${app.url}/api/sessions/${id}`, { method: 'DELETE' });
     assert.equal(del.status, 204);
     assert.equal(app.game.factcheckTracker.inspect(id), null);
+  });
+});
+
+describe('reviewLineFacts wiring in submit job (post-judge facts, 500ms race)', () => {
+  let app, mediaDir, dbDir;
+  let reviewImpl = null;
+  const reviewCalls = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const post = async (path, { body, raw } = {}) => {
+    const headers = {};
+    let payload;
+    if (raw !== undefined) { payload = raw; headers['Content-Type'] = 'audio/webm'; }
+    else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
+    const res = await fetch(app.url + path, { method: 'POST', headers, body: payload });
+    const text = await res.text();
+    let json; try { json = text ? JSON.parse(text) : undefined; } catch {}
+    return { status: res.status, text, json };
+  };
+  const judgedResult = async (clipText) => {
+    const created = await post('/api/sessions', { body: {} });
+    assert.equal(created.status, 201, created.text);
+    const id = created.json.session_id;
+    assert.equal((await post(`/api/sessions/${id}/topic`, { body: { topic: 'demo topic', source: 'realtime' } })).status, 200);
+    const sub = await post(`/api/sessions/${id}/submit`, { raw: clipText });
+    assert.equal(sub.status, 202, sub.text);
+    for (let i = 0; i < 200; i++) {
+      const res = await fetch(`${app.url}/api/sessions/${id}/result`);
+      const j = await res.json();
+      if (j.status === 'done' || j.status === 'error') return j;
+      await sleep(10);
+    }
+    assert.fail('result never finished');
+  };
+
+  before(async () => {
+    mediaDir = mkdtempSync(join(tmpdir(), 'larp-rlf-media-'));
+    dbDir = mkdtempSync(join(tmpdir(), 'larp-rlf-db-'));
+    const fake = createFakeDeps({});
+    fake.deps.generateReviewLines = (args) => { reviewCalls.push(args); return reviewImpl(args); };
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: join(dbDir, 'test.db'), port: 0, mediaDir, ai: fake.ai, deps: fake.deps, expensiveLimit: 1000, greetingPoolSize: 0 });
+  });
+  after(async () => { await app.close(); rmSync(mediaDir, { recursive: true, force: true }); rmSync(dbDir, { recursive: true, force: true }); });
+
+  test('reviewLineFacts shapes facts; null on empty judged', () => {
+    assert.equal(reviewLineFacts(null, 50), null);
+    assert.deepEqual(
+      reviewLineFacts({ bluff_score: 80, access: 'denied', highlights: ['a', 'b'] }, 50),
+      { score: 80, required: 50, access: 'denied', highlights: ['a', 'b'] },
+    );
+  });
+
+  test('post-judge facts passed to generateReviewLines; facts line wins', async () => {
+    reviewCalls.length = 0;
+    reviewImpl = async (args) => (args.facts
+      ? { granted: null, denied: 'Facts denied line about that bold claim.' }
+      : { granted: 'Concurrent granted line', denied: 'Concurrent denied line' });
+    const done = await judgedResult('My model has 100% accuracy and never fails at anything');
+    assert.equal(done.status, 'done', JSON.stringify(done));
+    assert.equal(done.access, 'denied');
+    assert.equal(done.review_line, 'Facts denied line about that bold claim.');
+    const factsCall = reviewCalls.find((c) => c.facts);
+    assert.ok(factsCall, 'no facts-conditioned generateReviewLines call');
+    assert.equal(factsCall.facts.score, 80);
+    assert.equal(factsCall.facts.required, 50);
+    assert.equal(factsCall.facts.access, 'denied');
+    assert.ok(factsCall.facts.highlights.some((h) => /100%/.test(h)), JSON.stringify(factsCall.facts));
+    assert.ok(reviewCalls.some((c) => !c.facts), 'concurrent pre-judge call present');
+  });
+
+  test('late facts generation (>500ms past judge) -> template fallback', async () => {
+    reviewCalls.length = 0;
+    reviewImpl = async () => { await sleep(1200); return { granted: 'Too late granted line', denied: 'Too late denied line' }; };
+    const done = await judgedResult('I know demo topics deeply with years of real hands-on practice');
+    assert.equal(done.status, 'done', JSON.stringify(done));
+    assert.doesNotMatch(done.review_line, /Too late/);
+    assert.ok(done.review_line.length > 0);
   });
 });
 
