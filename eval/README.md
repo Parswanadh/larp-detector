@@ -161,3 +161,6 @@ and an end-to-end `run.mjs` run against the in-process fake backend
 | `eval/lib/stats.mjs`, `eval/lib/cost.mjs` | percentiles/AUC; cost estimate |
 | `eval/corpus/sample.json` | tiny 2-item sample manifest (own tests/live proof) |
 | `eval/*.test.mjs` | offline tests |
+
+## No browser cookies, ever
+Never pass `--cookies` or `--cookies-from-browser` to yt-dlp from this repo or from agents: that borrows the operator's logged-in YouTube/Google session, which nobody has authorised. If YouTube answers 429 / "confirm you're not a bot", wait and retry later, lower the rate, or use the isolated venv yt-dlp (`/tmp/opencode/ytvenv`) **without** cookies.

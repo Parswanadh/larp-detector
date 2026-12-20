@@ -14,7 +14,7 @@ bluff itself, not an intro.
 - Captions: `yt-dlp --skip-download --write-auto-subs --sub-langs en
   --convert-subs vtt` (en-orig for Viva La Dirt League). YouTube intermittently
   returned bot-check/429 on the system yt-dlp (2026.08.19), so caption/metadata
-  calls after the first batch used `--cookies-from-browser firefox`.
+  calls after the first batch were made with the curation agent's browser-cookie option. **Do not repeat this:** it uses the operator's logged-in browser session, which nobody authorised. Never pass `--cookies`/`--cookies-from-browser`; if YouTube returns 429/bot-check, wait and retry or use the isolated venv yt-dlp without cookies.
 - Audio/silence: system yt-dlp media downloads returned HTTP 403, so sections
   were downloaded with a venv yt-dlp (`/tmp/opencode/ytvenv`, yt-dlp 2026.12.12
   + curl-cffi) using `--remote-components ejs:github`, command pattern
