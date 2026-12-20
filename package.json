@@ -8,6 +8,6 @@
   "scripts": {
     "start": "node server/index.js",
     "dev:mock": "node admin/dev-mock.mjs",
-    "test": "node --test test/"
+    "test": "node --test \"test/**/*.test.js\""
   }
 }
