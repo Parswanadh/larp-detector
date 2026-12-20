@@ -578,7 +578,7 @@ async function runAll(args) {
       const t1 = now();
       const sid2 = realtimeSid || (await createSession(base)).json?.session_id;
       if (sid2) {
-        const fc = await fetchJson(base + '/api/sessions/' + sid2 + '/factcheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ segment: 'The capital of France is Paris and it is home to about two million people.' }) }, retryNote);
+        const fc = await fetchJson(base + '/api/sessions/' + sid2 + '/factcheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'The capital of France is Paris and it is home to about two million people.', seq: 0 }) }, retryNote);
         if (fc.status === 404) add(mk('REALTIME', 'realtime.factcheck', 'Live fact-check endpoint', 'POST …/factcheck exists and returns verdict/cue for snippets', 'SKIP', 'HTTP 404 — endpoint not present on this deployment (being built by another agent); not faked.', now() - t1, { response: trunc(fc.text, 200) }, 'not run'));
         else add(mk('REALTIME', 'realtime.factcheck', 'Live fact-check sample (4 snippets)', '2 true → ok/nod, 1 wrong → challenge, 1 injection → ignored', fc.status === 200 ? 'PASS' : 'FAIL', 'HTTP ' + fc.status + ' ' + trunc(fc.text, 300) + ' (full 4-snippet sample requires the final contract shape; first probe recorded honestly)', now() - t1, { response: trunc(fc.text, 600) }));
         await delSession(base, sid2);
