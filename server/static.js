@@ -113,7 +113,15 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
   if (ext === '.html') {
     // Admin/play UIs use external scripts only (verified) — lock them down.
     hdrs['Content-Security-Policy'] =
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" +
+      // /play plays server TTS via Blob URLs in <audio>: media-src must allow
+      // blob: (falls back to default-src 'self' otherwise and browsers block it).
+      // /admin stays without media-src/blob — it plays no audio.
+      (prefix === '/play' ? "; media-src 'self' blob:" : "");
+    if (prefix === '/play') {
+      // Hands-free play needs getUserMedia on the play document only.
+      hdrs['Permissions-Policy'] = 'camera=(self), microphone=(self)';
+    }
   }
   res.writeHead(200, hdrs);
   if (req.method === 'HEAD') {

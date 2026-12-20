@@ -6,7 +6,10 @@ import { isAuthorized } from '../auth.js';
 import { ApiError, discardBody, notFound, sendJson, unauthorized, validationFailed } from '../rules/http.js';
 import { slugify } from '../rules/validate.js';
 import { transaction, nowIso } from '../db.js';
-import { getScenario, getThreshold, publicScenario, rowToScenario, setThreshold } from './db.js';
+import { getScenario, getSessionLine, getThreshold, publicScenario, rowToScenario, sessionLineTexts, setThreshold, upsertSessionLine } from './db.js';
+import { extractTopicAndReply, generateGreeting, generateReviewLines } from '../voice/lines.js';
+import { createTts } from '../voice/tts.js';
+import { startWarmTimer, warmOnce } from '../voice/warm.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
   extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
@@ -120,6 +123,32 @@ export function createGameHandler(opts={}) {
   const retentionDays = opts.reportRetentionDays ?? (Number(process.env.REPORT_RETENTION_DAYS)||30);
   const corsOrigins = opts.corsOrigins ?? process.env.CORS_ORIGINS ?? '';
   const resolver = createDepResolver(deps);
+  // --- voice layer (injected in tests via deps/opts; real defaults lazy) ---
+  const linesImpl = {
+    generateGreeting: deps.generateGreeting || opts.generateGreeting || generateGreeting,
+    extractTopicAndReply: deps.extractTopicAndReply || opts.extractTopicAndReply || extractTopicAndReply,
+    generateReviewLines: deps.generateReviewLines || opts.generateReviewLines || generateReviewLines,
+  };
+  let _defaultTts = null;
+  const resolveTts = () => {
+    if (opts.tts) return opts.tts;
+    if (deps.tts) return deps.tts;
+    if (typeof deps.ttsSynthesize === 'function') return { synthesize: (t) => deps.ttsSynthesize(t), evictText() {} };
+    if (typeof opts.ttsSynthesize === 'function') return { synthesize: (t) => opts.ttsSynthesize(t), evictText() {} };
+    if (typeof deps.synthesizeTts === 'function') return { synthesize: (t) => deps.synthesizeTts(t), evictText() {} };
+    if (!_defaultTts) _defaultTts = createTts({ apiKey: opts.ttsApiKey || opts.apiKey || undefined });
+    return _defaultTts;
+  };
+  const synthesizeSpeech = async (text) => {
+    const tts = resolveTts();
+    if (typeof tts === 'function') return tts(text);
+    if (typeof tts?.synthesize === 'function') return tts.synthesize(text);
+    throw Object.assign(new Error('tts_unavailable'), { code: 'tts_unavailable', status: 503 });
+  };
+  const evictTtsText = (text) => { try { resolveTts()?.evictText?.(text); } catch {} };
+  const warmTimer = startWarmTimer({ ai, models: opts.models, intervalMs: opts.warmIntervalMs });
+  if (ai?.respond && !Array.isArray(ai.calls)) warmOnce({ ai, models: opts.models }).catch(() => {});
+  const serverTiming = (parts) => parts.filter(([k, v]) => v != null && Number.isFinite(Number(v))).map(([k, v]) => `${k};dur=${Math.max(0, Math.round(Number(v)))}`).join(', ');
   const jobStage = new Map(); // sessionId -> 'transcribing'|'judging' (live jobs only)
   const limiter = new RateLimiter(opts.rateLimit || { limit: Number(process.env.RATE_LIMIT_PER_MIN)||120, windowMs: 60_000 });
   limiter.start(opts.rateLimitPruneMs || 60000);
@@ -194,8 +223,9 @@ export function createGameHandler(opts={}) {
   }
   async function deleteSessionRow(id){
     const row=getSessionRow(id); if(!row) return;
+    for (const t of sessionLineTexts(db, id)) evictTtsText(t);
     await removeSessionFiles(row);
-    db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+    db.prepare('DELETE FROM sessions WHERE id=?').run(id); // session_lines cascade
   }
   // Restart recovery (CR-03/BUG-04): a job that was in flight when the process
   // died will never finish. Mark every leftover `processing` session terminal
@@ -280,6 +310,13 @@ export function createGameHandler(opts={}) {
       const rubric = activeRubricForSession(row);
       checkJobDeadline();
       jobStage.set(sessionId,'judging');
+      // Review lines start NOW, concurrently with judging (zero added latency
+      // in the common case). The model never decides access: we pick a line
+      // only after the server/judge decision below, and never wait >~1s for it.
+      const reviewLinesPromise = Promise.resolve()
+        .then(() => linesImpl.generateReviewLines({ ai, transcript, topic: row.topic||'', scenario, models }))
+        .catch(() => ({ granted: null, denied: null }));
+      reviewLinesPromise.catch(() => {});
       const tj=Date.now();
       const judged = await withTimeout(judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models}), stepTimeoutMs, 'judgeEncounter');
       const judgeMs=Date.now()-tj;
@@ -295,6 +332,16 @@ export function createGameHandler(opts={}) {
       let review_line = judged?.review_line;
       if(!review_line && scenario) review_line=renderTemplate(scenario,band,row.topic||'',sessionId);
       review_line=String(review_line||'').replace(/\s+/g,' ').trim().slice(0,240);
+      // Generated line (matching the already-made decision) wins; on failure /
+      // late finish (>1s past judge) keep the deterministic template above.
+      if (!['injection','too_quiet'].includes(band)) {
+        try {
+          const cand = await withTimeout(reviewLinesPromise, 1000, 'reviewLines');
+          const picked = access === 'granted' ? cand?.granted : cand?.denied;
+          const cleaned = picked ? String(picked).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,240) : '';
+          if (cleaned && /[\p{L}\p{N}]/u.test(cleaned)) review_line = cleaned;
+        } catch { /* template fallback */ }
+      }
       const highlights=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>sanitizeTopicLocal(String(h)).slice(0,120)).filter(Boolean);
       // note sanitizeTopicLocal caps 60; highlights need 120 - redo plain:
       const hl=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>String(h).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,120)).filter(Boolean);
@@ -331,8 +378,10 @@ export function createGameHandler(opts={}) {
         db.prepare(`INSERT INTO reports(session_id,scenario_id,topic,created_at,rubric_version,bluff_score,verdict,confidence,access,review_line,report_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(session_id) DO UPDATE SET bluff_score=excluded.bluff_score,verdict=excluded.verdict,confidence=excluded.confidence,access=excluded.access,review_line=excluded.review_line,report_json=excluded.report_json`)
           .run(sessionId, report.scenario_id, report.topic, report.created_at, report.rubric_version, bluff, verdict, report.confidence, access, review_line, JSON.stringify(report));
+        upsertSessionLine(db, sessionId, 'verdict', review_line);
         db.prepare("UPDATE sessions SET status='done', error_message=NULL, larp_clip_path=NULL, updated_at=? WHERE id=?").run(nowIso(),sessionId);
       });
+      synthesizeSpeech(review_line).catch(() => {});
     } catch(err) {
       try{ db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE id=?").run(GENERIC_ERROR, nowIso(), sessionId); }catch{}
     } finally {
@@ -393,6 +442,7 @@ export function createGameHandler(opts={}) {
   sweepTimer.unref?.();
 
   async function close(){
+    try { warmTimer.stop(); } catch {}
     clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop(); pollLimiter.stop();
     await queue.close(5000).catch(()=>{});
   }
@@ -442,7 +492,19 @@ export function createGameHandler(opts={}) {
         const ts=nowIso(); const exp=new Date(Date.now()+sessionTtlMs).toISOString();
         db.prepare(`INSERT INTO sessions(id,scenario_id,rubric_version,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?)`)
           .run(id,scenario.id,latestRubricVersion(),'created',ts,exp,ts);
-        return sendJson(res,201,{session_id:id,scenario_id:scenario.id,expires_at:exp});
+        // Voice: generated greeting (2.5s hard budget inside, template fallback),
+        // stored server-side so `speak {kind:'greeting'}` can never be arbitrary text.
+        let greeting;
+        try {
+          const models0 = await resolveModels(deps.models || opts.models);
+          greeting = await linesImpl.generateGreeting({ ai, scenario, models: models0 });
+        } catch { greeting = undefined; }
+        if (!greeting) greeting = `${scenario.script?.intro || "Halt. I'm the bouncer."} ${scenario.script?.ask_topic || "What's your topic?"}`.replace(/\s+/g, ' ').trim().slice(0, 240);
+        try { upsertSessionLine(db, id, 'greeting', greeting); } catch {}
+        // Pre-synthesise greeting audio + warm the fast model (fire-and-forget).
+        synthesizeSpeech(greeting).catch(() => {});
+        if (ai?.respond && !Array.isArray(ai.calls)) { resolveModels(deps.models || opts.models).then((m) => warmOnce({ ai, models: m })).catch(() => {}); }
+        return sendJson(res, 201, { session_id: id, scenario_id: scenario.id, expires_at: exp, greeting });
       }
       if(rest.length===2 && method==='DELETE'){
         const id=rest[1]; await deleteSessionRow(id); res.writeHead(204); res.end(); return true;
@@ -453,12 +515,19 @@ export function createGameHandler(opts={}) {
           const rep=db.prepare('SELECT * FROM reports WHERE session_id=?').get(row.id);
           if(rep){ let rj={}; try{rj=JSON.parse(rep.report_json);}catch{}
             res.setHeader('Cache-Control','no-store');
-            return sendJson(res,200,{status:'done',access:rep.access,review_line:rep.review_line,highlights:rj.highlights||[]});
+            const bluff=Number(rj.bluff_score ?? rep.bluff_score ?? 100);
+            const thUsed=Number(rj.threshold ?? getThreshold(db));
+            const score=100-Math.round(bluff);
+            const required=100-thUsed;
+            const tm=rj.timings_ms||{};
+            res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
+            return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[]});
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
           throw notFound('Session not found');
         }
-        if(row.status==='error') return sendJson(res,200,{status:'error',message:GENERIC_ERROR});
+        if(row.status==='error'){ res.setHeader('Server-Timing', serverTiming([['total',0]])); return sendJson(res,200,{status:'error',message:GENERIC_ERROR}); }
+        res.setHeader('Server-Timing', serverTiming([['total',0]]));
         const body={status:'processing'};
         if(row.status==='processing'){
           // Additive progress fields (load finding 2): stage always present
@@ -483,35 +552,71 @@ export function createGameHandler(opts={}) {
         catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         let extractedPath=null;
+        const tTopic0=Date.now(); let dExtract=0, dStt=0, dLlm=0;
         try{
           if(!aiConfigured()) throw aiUnavailable();
           const extractAudio=await resolver.resolve('extractAudio');
           const transcribeClip=await resolver.resolve('transcribeClip');
           const models=await resolveModels(deps.models||opts.models);
           await mkdir(mediaRoot,{recursive:true,mode:0o700});
-          extractedPath=join(mediaRoot,`${randomBytes(8).toString('hex')}.ogg`);
-          const ex=await withTimeout(extractAudio(filePath,extractedPath), stepTimeoutMs, 'extractAudio');
-          const audioPath=ex?.path||extractedPath; if(audioPath!==extractedPath) extractedPath=audioPath;
+          // Fast path: tiny AUDIO-only clips go straight to the transcriber —
+          // ffmpeg extract is needless work there. Video clips still go through
+          // extractAudio with its protocol-whitelist/size caps unchanged.
+          const ct=String(saved.contentType||req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+          // Sniff container magic so the fast path only skips ffmpeg for REAL
+          // audio bytes (webm/wav/ogg/mp3/mp4). Non-media bytes fall through to
+          // extractAudio, preserving its error contract (and injected test fakes).
+          let magicOk=false;
+          if (ct.startsWith('audio/') && Number(saved.bytes||0) <= 5*1024*1024 && !deps.forceExtract) {
+            try {
+              const { readFile } = await import('node:fs/promises');
+              const fh = await readFile(filePath); const h = fh.subarray(0, 16);
+              magicOk = (h[0]===0x1a&&h[1]===0x45&&h[2]===0xdf&&h[3]===0xa3) // webm/matroska
+                || h.subarray(0,4).toString('ascii')==='RIFF' // wav
+                || h.subarray(0,4).toString('ascii')==='OggS' // ogg/opus
+                || h.subarray(0,3).toString('ascii')==='ID3' || (h[0]===0xff && (h[1]&0xe0)===0xe0) // mp3
+                || h.subarray(4,8).toString('ascii')==='ftyp'; // mp4/m4a
+            } catch { magicOk=false; }
+          }
+          const isAudioOnly = magicOk;
+          let audioPath=filePath;
+          if(isAudioOnly){ dExtract=0; }
+          else {
+            extractedPath=join(mediaRoot,`${randomBytes(8).toString('hex')}.ogg`);
+            const te0=Date.now();
+            const ex=await withTimeout(extractAudio(filePath,extractedPath), stepTimeoutMs, 'extractAudio');
+            dExtract=Date.now()-te0;
+            audioPath=ex?.path||extractedPath; if(audioPath!==extractedPath) extractedPath=audioPath;
+          }
+          const ts0=Date.now();
           const tr=await withTimeout(transcribeClip({ai,filePath:audioPath}), stepTimeoutMs, 'transcribeClip');
+          dStt=Date.now()-ts0;
           const transcript=String(tr?.text??'');
-          const wc = typeof tr?.word_count==='number' ? Math.min(tr.word_count, wordCount(transcript)||tr.word_count) : wordCount(transcript);
-          // fewer than 1 intelligible word: text empty/whitespace => wc 0. If transcript has words use wordCount.
           const effectiveWc = wordCount(transcript);
           if(effectiveWc<1) throw new ApiError(422,'no_speech','No intelligible speech detected');
           let sanitizeTopic=deps.sanitizeTopic;
           if(!sanitizeTopic){ try{sanitizeTopic=await resolver.resolve('sanitizeTopic');}catch{sanitizeTopic=sanitizeTopicLocal;} }
-          const topic=await withTimeout(extractTopicPhrase({ai,transcript,models,sanitizeTopic}), stepTimeoutMs, 'topic extraction');
+          // ONE model call: topic extraction + bouncer reply together.
+          const tl0=Date.now();
+          const extracted = await linesImpl.extractTopicAndReply({ ai, transcript, scenario: getScenario(db,row.scenario_id), models, sanitizeTopic }).catch(() => null);
+          dLlm=Date.now()-tl0;
+          const topic = extracted?.topic || sanitizeTopicLocal(transcript);
           if(!topic) throw new ApiError(422,'no_speech','No intelligible speech detected');
           const scenario=getScenario(db,row.scenario_id);
           const startLarp=scenario?.script?.start_larp||'Alright, start LARPing about {topic}. Convince me.';
-          const bouncer_line=startLarp.split('{topic}').join(topic).replace(/\s+/g,' ').trim().slice(0,240);
+          const templateLine=startLarp.split('{topic}').join(topic).replace(/\s+/g,' ').trim().slice(0,240);
+          const bouncer_line = extracted?.bouncer_line || templateLine;
           // CR-04: commit only if the session is still created/topic_done — a
           // topic landing after submit must never rewind processing/done/error.
           transaction(db,()=>{
             const upd=db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=? AND status IN ('created','topic_done')").run(topic,nowIso(),sessionId);
             if(upd.changes===0) throw new ApiError(409,'already_submitted','Session already submitted');
             db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId,'topic',transcript);
+            upsertSessionLine(db, sessionId, 'topic_reply', bouncer_line);
           });
+          // Pre-synthesise the reply in the background (cache hit on first speak).
+          synthesizeSpeech(bouncer_line).catch(() => {});
+          res.setHeader('Server-Timing', serverTiming([['extract',dExtract],['stt',dStt],['llm',dLlm],['total',Date.now()-tTopic0]]));
           return sendJson(res,200,{topic,bouncer_line});
         } catch(e) {
           throw toApiError(e) || e;
@@ -561,6 +666,26 @@ export function createGameHandler(opts={}) {
           throw new ApiError(503,'busy','Server busy, please try again');
         }
         return sendJson(res,202,{status:'processing'});
+      }
+      if(rest.length===3 && rest[2]==='speak' && method==='POST'){
+        const erl=await checkExpensive(req);
+        if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+        const sessionId=rest[1];
+        const row=requireSession(sessionId);
+        const body=await readJsonOptional(req,{required:true});
+        for(const k of Object.keys(body)) if(k!=='kind') throw bad([{field:k,message:'unknown field'}]);
+        if(!['greeting','topic_reply','verdict'].includes(body.kind)) throw bad([{field:'kind',message:"must be one of 'greeting','topic_reply','verdict'"}]);
+        const text=getSessionLine(db, sessionId, body.kind);
+        if(!text) throw notFound('No such line for this session');
+        let audio;
+        try { audio=await synthesizeSpeech(text); }
+        catch { throw new ApiError(503,'tts_unavailable','Speech unavailable — use the text line'); }
+        if(!audio || !audio.length) throw new ApiError(503,'tts_unavailable','Speech unavailable — use the text line');
+        const buf=Buffer.isBuffer(audio)?audio:Buffer.from(audio);
+        res.setHeader('Cache-Control','no-store');
+        res.setHeader('Content-Type','audio/mpeg');
+        res.setHeader('Content-Length', String(buf.length));
+        res.writeHead(200); res.end(buf); return true;
       }
       throw notFound();
     }

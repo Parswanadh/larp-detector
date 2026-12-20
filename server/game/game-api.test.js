@@ -344,6 +344,13 @@ describe('pipeline errors + sweeper + play static',()=>{
     const s=await startGame({server:{playDir:dir}});
     try{
       const idx=await fetch(`${s.app.url}/play/`); assert.equal(idx.status,200); assert.match(await idx.text(),/play/);
+      // Blob-URL TTS audio must be allowed on /play only; admin stays strict.
+      assert.match(idx.headers.get('content-security-policy')||'',/media-src 'self' blob:/);
+      assert.match(idx.headers.get('content-security-policy')||'',/script-src 'self'/);
+      assert.doesNotMatch(idx.headers.get('content-security-policy')||'',/unsafe-inline/);
+      assert.equal(idx.headers.get('permissions-policy'),'camera=(self), microphone=(self)');
+      const adm=await fetch(`${s.app.url}/admin/`); const admCsp=adm.headers.get('content-security-policy')||'';
+      if (adm.status===200) { assert.doesNotMatch(admCsp,/blob:/); assert.notEqual(adm.headers.get('permissions-policy'),'camera=(self), microphone=(self)'); }
       const redir=await fetch(`${s.app.url}/play`,{redirect:'manual'}); assert.equal(redir.status,301);
       for(const p of ['/play/../secret.txt','/play/%2e%2e/secret.txt']){
         const r=await rawGet(s.app,p); assert.ok([404,400].includes(r.status),p);

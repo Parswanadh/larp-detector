@@ -19,6 +19,22 @@ export function createFakeAi({ topic, respond } = {}) {
       const m = input.match(/<<TRANSCRIPT>>\s*([\s\S]*?)\s*<<END/);
       const text = m ? m[1] : input;
       const t = topic || sanitizeTopicLocal(text);
+      const schemaName = args.schema?.name || '';
+      if (schemaName === 'topic_and_reply') {
+        const obj = { topic: t, bouncer_line: `${t}? Nice one. Go on then — pitch ${t} like you own it and convince me.` };
+        return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
+      if (schemaName === 'review_lines') {
+        const obj = { granted: `Okay, ${t}? You clearly know your stuff — rope lifts, you are in.`, denied: `Hmm, that ${t} pitch wobbled for me — rope stays down tonight.` };
+        return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
+      if (!args.schema && /greeting/i.test(String(args.instructions||''))) {
+        const greeting = 'Hey, welcome in — I am the bouncer. What topic are you here to talk about tonight?';
+        return { text: greeting, json:null, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
+      if (!args.schema && /Reply with the single word/.test(String(args.instructions||''))) {
+        return { text:'ok', json:null, usage:{input_tokens:1,output_tokens:1}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
       return { text: JSON.stringify({topic:t}), json:{topic:t}, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
     },
     async transcribe(args){ calls.push({kind:'transcribe',args}); return {text:'',languages:[],latency_ms:1,model:'gpt-transcribe'}; },
@@ -27,7 +43,7 @@ export function createFakeAi({ topic, respond } = {}) {
 }
 
 export function createFakeDeps(over = {}) {
-  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[] };
+  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[] };
   const judgeResult = over.judgeResult;
   const ai = over.ai || createFakeAi({ topic: over.topic, respond: over.respond });
   const deps = {
@@ -81,7 +97,16 @@ export function createFakeDeps(over = {}) {
     async removeFile(path){ calls.removeFile.push(path); if(path) await rm(path,{force:true}).catch(()=>{}); },
     async sweepDir(dir, maxAgeMs){ calls.sweepDir.push({dir,maxAgeMs}); return 0; },
     sanitizeTopic: over.sanitizeTopic || sanitizeTopicLocal,
+    async ttsSynthesize(text) {
+      calls.tts.push({text:String(text||'')});
+      if (over.ttsSynthesize) return over.ttsSynthesize(text);
+      if (over.ttsFail) { const e = new Error('tts_unavailable'); e.code = 'tts_unavailable'; e.status = 503; throw e; }
+      // Minimal bytes with an MP3-ish header; tests only check bytes/content-type.
+      return Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.from(String(text||''), 'utf8')]);
+    },
+    tts: null, // wired below (needs calls)
   };
+  deps.tts = { synthesize: (text) => deps.ttsSynthesize(text), evictText() {}, clear() {}, cacheSize: () => calls.tts.length };
   if(over.saveBody) deps.saveBody=over.saveBody;
   return { ai, deps, calls };
 }
