@@ -186,3 +186,52 @@ test('CR-14: migration is backward compatible with a pre-existing (old-schema) D
     assert.equal(snapshotVerdictInputs(db, 'sess-old').threshold, 50); // default threshold, works after migration
   } finally { try { db?.close(); } catch {} rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---------- CR-10: per-route request timeouts ----------
+test('CR-10: routeTimeoutMs classifies upload vs streaming vs default routes', async () => {
+  const { routeTimeoutMs } = await import('../server/index.js');
+  assert.equal(routeTimeoutMs('/api/health', {}), 30_000);
+  assert.equal(routeTimeoutMs('/api/sessions', {}), 30_000);
+  assert.equal(routeTimeoutMs('/api/sessions/abc/topic', {}), 120_000);
+  assert.equal(routeTimeoutMs('/api/sessions/abc/submit', {}), 120_000);
+  assert.equal(routeTimeoutMs('/api/sessions/abc/speak', {}), 180_000);
+  assert.equal(routeTimeoutMs('/api/sessions/abc/topic', { requestTimeoutMs: 100, uploadRequestTimeoutMs: 5000 }), 5000);
+  assert.equal(routeTimeoutMs('/api/health', { requestTimeoutMs: 100 }), 100);
+});
+
+test('CR-10: slow synchronous /topic is not cut by the (tiny) default request budget', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const mediaDir = mkdtempSync(join(tmpdir(), 'larp-cr10-'));
+  const fake = createFakeDeps({
+    transcribeClip: async ({ filePath }) => { await sleep(350); const text = await readFile(filePath, 'utf8'); return { text, word_count: text.trim().split(/\s+/).length, latency_ms: 350 }; },
+  });
+  fake.deps.generateGreeting = async () => 'What topic tonight?';
+  let app;
+  try {
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: ':memory:', port: 0, mediaDir, ai: fake.ai, deps: fake.deps, greetingPoolSize: 0, requestTimeoutMs: 120, uploadRequestTimeoutMs: 5000 });
+    assert.equal(app.server.headersTimeout, 15_000); // slowloris header bound stays low
+    const cr = await fetch(app.url + '/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(cr.status, 201);
+    const { session_id } = await cr.json();
+    const t0 = Date.now();
+    const tr = await fetch(`${app.url}/api/sessions/${session_id}/topic`, { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: 'chess deep strategy' });
+    assert.equal(tr.status, 200, `topic status=${tr.status}`);
+    assert.ok(Date.now() - t0 >= 300);
+  } finally { if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
+});
+
+test('CR-10: slow streaming speak is not cut by the (tiny) default request budget', async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'larp-cr10s-'));
+  const fake = createFakeDeps({ ttsSynthesize: async () => { await sleep(350); return Buffer.from([0xff, 0xfb, 0x90, 0x00, 65, 66]); } });
+  fake.deps.generateGreeting = async () => 'What topic tonight?';
+  let app;
+  try {
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: ':memory:', port: 0, mediaDir, ai: fake.ai, deps: fake.deps, greetingPoolSize: 0, requestTimeoutMs: 120, streamTimeoutMs: 5000 });
+    const cr = await fetch(app.url + '/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const { session_id } = await cr.json();
+    const sr = await fetch(`${app.url}/api/sessions/${session_id}/speak`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'greeting' }) });
+    assert.equal(sr.status, 200, `speak status=${sr.status}`);
+    const buf = Buffer.from(await sr.arrayBuffer());
+    assert.ok(buf.length > 0);
+  } finally { if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
+});

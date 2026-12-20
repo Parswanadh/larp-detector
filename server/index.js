@@ -12,6 +12,23 @@ import { createGameHandler } from './game/routes.js';
 
 const HOST = '127.0.0.1';
 
+// CR-10: per-route request budgets. The old single 30s server.requestTimeout
+// cut synchronous /topic (ffmpeg+transcribe+model in-request, cold >30s)
+// while the handler kept committing. Now: upload/topic routes get an
+// upload budget, streaming speak gets a stream budget (reset on every
+// response write, so a progressing stream is never cut), everything else
+// keeps the tight default. headersTimeout (slowloris) stays at 15s and
+// keepAliveTimeout stays low regardless.
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
+export const DEFAULT_STREAM_TIMEOUT_MS = 180_000;
+export function routeTimeoutMs(pathname, opts = {}) {
+  const p = String(pathname || '');
+  if (/(?:^|\/)speak$/.test(p)) return opts.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
+  if (/\/(?:topic|submit)$/.test(p)) return opts.uploadRequestTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
+  return opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
 // SEC-12 (additive hardening): sentinel passed to the game handler when
 // CORS_ORIGINS is unset in strict mode. Non-strict behaviour is unchanged
 // (routes default '*', contract-pinned). routes.js should treat this value
@@ -60,10 +77,20 @@ export async function createServer(opts = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
+    let _routeTimer = null;
     try {
       let urlObj;
       try { urlObj = new URL(req.url, 'http://localhost'); } catch { throw notFound(); }
       const pathname = urlObj.pathname;
+      { // CR-10 per-route budget (reset on each response write so streaming speak progresses)
+        const _budget = routeTimeoutMs(pathname, opts);
+        if (Number.isFinite(_budget) && _budget > 0) {
+          const _arm = () => { if (_routeTimer) clearTimeout(_routeTimer); _routeTimer = setTimeout(() => { try { req.socket?.destroy(); } catch {} }, _budget); _routeTimer.unref?.(); };
+          _arm();
+          const _origWrite = res.write.bind(res);
+          res.write = (...args) => { _arm(); return _origWrite(...args); };
+        }
+      }
       if (pathname === '/api' || pathname.startsWith('/api/')) {
         res.setHeader('Cache-Control', 'no-store');
         const handled = await game.handle(req, res, pathname, urlObj);
@@ -80,10 +107,17 @@ export async function createServer(opts = {}) {
       if (res.headersSent) return res.destroy();
       // preserve Retry-After / CORS already set via setHeader (sendError writeHead merges prior headers)
       sendError(res, err);
+    } finally {
+      if (_routeTimer) clearTimeout(_routeTimer);
     }
   });
-  server.requestTimeout = 30_000;
-  server.headersTimeout = 15_000;
+  // CR-10: global requestTimeout is only the backstop (max route budget);
+  // the per-route timer above enforces the tighter budgets. headersTimeout
+  // (slowloris) and keepAliveTimeout stay low.
+  const _backstop = Math.max(routeTimeoutMs('/api/sessions/x/speak', opts), routeTimeoutMs('/api/sessions/x/topic', opts), routeTimeoutMs('/api/health', opts));
+  server.requestTimeout = _backstop;
+  server.headersTimeout = Math.min(15_000, _backstop);
+  server.keepAliveTimeout = 5_000;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
