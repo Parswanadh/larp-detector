@@ -9,14 +9,15 @@ line. It is a game judgment with quoted evidence and reasons — not a lie detec
 Product spec: [`PRD.md`](./PRD.md) · Frontend-team spec: [`context_revised.md`](./context_revised.md) ·
 Contracts (authoritative): [`contracts/`](./contracts/) ·
 **Frontend integration guide: [`docs/API.md`](./docs/API.md)** ·
-Architecture: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · Deployment: [`docs/DEPLOY.md`](./docs/DEPLOY.md)
+Architecture: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) · Deployment: [`docs/DEPLOY.md`](./docs/DEPLOY.md) ·
+**Continuing the work: [`docs/HANDOFF.md`](./docs/HANDOFF.md)** · Machine-readable contract: [`contracts/openapi.yaml`](./contracts/openapi.yaml)
 
 ## Quick start
 
 Zero dependencies — Node ≥ 24 only, nothing to `npm install`.
 
 ```bash
-# Real backend (needs secrets — see docs/DEPLOY.md). ADMIN_TOKEN must be >= 8 chars.
+# Real backend (needs secrets — see docs/DEPLOY.md). ADMIN_TOKEN: server requires >= 8 chars; ops preflight requires >= 16.
 cp .env.example .env        # fill in ADMIN_TOKEN; put the OpenAI key in .env or secrets/openai_api_key
 ADMIN_TOKEN=... npm start   # http://localhost:8787  ·  admin dashboard at /admin/
 ```
@@ -39,7 +40,7 @@ and browse reports there.
 ## Tests
 
 ```bash
-npm test   # offline (no OpenAI key, no network): node --test over test/, server/, admin/, mock/, scripts/
+npm test   # offline (no OpenAI key, no network): 277 tests over test/, server/, admin/, mock/, scripts/, ops/, contracts/ (verified 2026-12-20: 277 pass / 0 fail)
 ```
 
 ## How the game flows
@@ -63,9 +64,10 @@ Full details, error table, recording recipe, and a copy-paste client (`docs/exam
 | `server/` | Backend: `lib` (AI client), `media`, `claims`, `scoring`, `game` (sessions/routes), `rules` (rubric API), entrypoint |
 | `admin/` | Admin dashboard (`/admin/`) + its own dev mock/helpers |
 | `mock/` | Zero-dep mock of the public game API for frontend dev (`mock/game-mock.mjs`, tests) |
-| `docs/` | Integration guide, architecture, deployment, example client |
+| `docs/` | Integration guide (`API.md`), architecture, deployment, handoff, example client |
+| `ops/` | Preflight, supervised start/stop, quick+named tunnel, load test (see `ops/README.md`); run `npm run` for the script list |
+| `eval/` | Eval harness (added by other agents; see `eval/README.md` once merged) |
 | `scripts/`, `web/play/` | E2E checks / skeleton frontend (e2e agent) |
-| `ops/` | Tunnel/domain/run operations (ops agent) |
 | `status/` | Per-agent status notes (last action of every agent run) |
 | `test/` | Cross-module/server tests |
 
@@ -94,5 +96,9 @@ collide), one branch per agent in its own git worktree (`feat/<agent>`), `contra
 - Transcripts/topics are **untrusted text**: delimited to models, schema-validated, length-capped,
   and must be rendered as plain text (`textContent`) by the frontend. The server — never a model —
   makes the granted/denied decision; prompt-injection attempts are detected and denied.
-- Uploads: MIME allowlist + 25 MiB cap; admin routes need `Authorization: Bearer <ADMIN_TOKEN>`
-  (constant-time compared); public routes are per-IP rate-limited on the real backend.
+- Uploads: raw-body clips only, MIME allowlist + 25 MiB cap; admin routes need `Authorization: Bearer <ADMIN_TOKEN>`
+  (constant-time compared; 401 body is exactly `{"error":"unauthorized"}` + `WWW-Authenticate: Bearer`);
+  public game routes (not `/api/health`, not admin) are per-IP rate-limited 120/min, trusting
+  `CF-Connecting-IP` only from loopback (the tunnel).
+- **Tunnels**: use `bash ops/tunnel-quick.sh` (isolated `HOME`); never a bare `cloudflared tunnel --url` —
+  see `docs/DEPLOY.md` troubleshooting.

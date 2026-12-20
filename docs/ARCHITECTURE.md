@@ -110,10 +110,13 @@ Model IDs are configurable (`MODEL_TRANSCRIBE`, `MODEL_FAST`, `MODEL_STRONG` env
 `server/lib/models.js`). `gpt-transcribe` returns no word timestamps (only the deprecated
 `whisper-1` does), so evidence quotes carry no timestamps in the baseline.
 
-**Cost estimate (PRD §9):** ~2 min of audio ≈ $0.01 transcription + a fraction of a cent of
-`gpt-6-luna` calls ≈ **1–2 ¢ per encounter** (goal: ≤ ~3 ¢). Latency targets: `/topic` ≤ 3 s,
-judging job ≤ 10 s for a 1–2 min clip — *targets to measure on real clips*, not promises
-(PRD §16). The frontend's judgment animation covers the wait; polling avoids tunnel timeouts.
+**Measured, real API (`status/integrator.md`, 2026-12-20)** — these supersede the earlier estimates:
+cost ≈ **1 ¢/encounter** (2-clip transcription ≈ $0.003 + luna calls; expert case: 13 AI calls,
+5.3k in / 3.5k out). Latency: extract 1–1.9 s, transcribe 1.1–1.8 s, claims 5.5–10.4 s, rules
+8.6–11 s before the perf fix; **judge ≈ 9–12 s typical** and **topic ≈ 2.7–3 s warm** (14–18 s cold)
+after `RULES_REASONING_EFFORT=low` + concise-output limits (was 11–39 s judge). Claim extraction at
+effort `none` was tried and rejected. The frontend's judgment animation covers the wait; result
+polling avoids tunnel timeouts. `Cache-Control: no-store` is set on all `/api/*` responses.
 
 ## Jobs, expiry, retention
 
@@ -127,7 +130,8 @@ judging job ≤ 10 s for a 1–2 min clip — *targets to measure on real clips*
 
 Transcript text is untrusted data (delimited quoted blocks, schema-validated outputs, server-side
 decision). Keys live in env or `secrets/` only, never logged. `ADMIN_TOKEN` gates admin routes
-(constant-time compare). Per-IP rate limit on public routes (120/min). Uploads: MIME allowlist +
+(constant-time compare). Per-IP rate limit on public routes (120/min; not `/api/health` or admin) — behind the tunnel the
+key is `CF-Connecting-IP`, trusted only for loopback peers. Uploads: raw-body only, MIME allowlist +
 25 MiB cap, files mode `0600`, `execFile` (never shell strings) for ffmpeg. Returned text is
 length-capped and rendered as plain text by the frontend.
 
@@ -135,5 +139,8 @@ length-capped and rendered as plain text by the frontend.
 
 `mock/game-mock.mjs` (`npm run mock:game`, port 8794) implements the public game API in memory
 with simulated verdicts (`X-Mock: true` on every response, alternating or header-forced outcomes,
-labelled highlights). It exists so the frontend team can build the full flow before the real
-backend's media/AI modules land. See [`API.md`](./API.md) for the integration guide.
+labelled highlights). The real backend is built and merged (13 PRs); the mock remains the fastest
+frontend-dev loop. See [`API.md`](./API.md). Machine-readable truth: [`contracts/openapi.yaml`](../contracts/openapi.yaml)
+(18 paths, conformance-tested by `contracts/openapi.test.mjs`, included in `npm test`). Public
+exposure is via `ops/tunnel-quick.sh` (isolated `HOME` — see [`DEPLOY.md`](./DEPLOY.md)) or a
+owner-created named tunnel; the eval harness lives in `eval/` once merged (see `eval/README.md`).

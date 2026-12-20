@@ -69,25 +69,37 @@ Use browser media capture for video and audio. Capture only with participant con
 
 The backend is being built separately by another teammate. Do not implement multimodal evaluation or model orchestration in the frontend. Use a mock service with sample fictional scenarios and clearly identified simulated verdicts until the backend is ready.
 
-### 6. Backend integration boundary (**[R2]** proposed contract — confirm with backend developer)
+### 6. Backend integration boundary (**[R2]** contract as built — synced with `contracts/game-api.md` + `contracts/openapi.yaml`)
 
-Base URL is provided by the backend team (a Cloudflare tunnel / domain). JSON unless stated. Public game routes need no admin token. Clips are sent as the raw request body (not multipart); the exact contract is `contracts/game-api.md`. A formal `contracts/game-api.md` will be added to the repo once this is confirmed.
+Base URL is provided by the backend team (a Cloudflare tunnel / domain). JSON unless stated. Public game routes need no admin token. Clips are sent as the **raw request body** (not multipart, not JSON). The authoritative contracts are `contracts/game-api.md` and `contracts/openapi.yaml` (OpenAPI 3.1); where older prose disagreed with the server, the real behaviour below wins (drift list in `status/openapi.md`).
 
-| Call | Purpose | Response |
+| Call | Purpose | Response (exact) |
 | --- | --- | --- |
-| `GET /api/scenarios/random` | Fetch a scenario with its fixed script | `{ scenario_id, name, mission, character_card?, script: { intro, ask_topic, thinking, judging_lines[] } }` |
-| `POST /api/sessions` `{scenario_id}` | Start a session | `201 { session_id }` |
-| `POST /api/sessions/:id/topic` **raw body** = the recorded clip (`fetch(url,{method:'POST',headers:{'Content-Type':blob.type},body:blob})`) | Backend transcribes the topic answer | `{ topic, bouncer_line }` — `topic` is a short phrase (≤ 60 chars), `bouncer_line` is the filled-in "start LARPing about {topic}" line. Target ≤ 3 s |
-| `POST /api/sessions/:id/submit` **raw body** = the LARP clip, same as above | Submit the LARP clip for judging | `202 { status: "processing" }` |
-| `GET /api/sessions/:id/result` | Poll every ~1 s until done | `{ status: "processing" }` or `{ status: "done", access: "granted"\|"denied", review_line, highlights?: string[] }` or `{ status: "error", message }` |
-| `DELETE /api/sessions/:id` | Discard everything for this session | `204` |
+| `GET /api/scenarios/random` | Fetch a scenario with its fixed script | `200 { scenario_id, name, mission, character_card \| null, script: { intro, ask_topic, thinking, judging_lines[] } }` |
+| `POST /api/sessions` `{scenario_id}` — an **empty body also works** (random scenario; JSON parsed regardless of `Content-Type`) | Start a session | `201 { session_id, scenario_id, expires_at }` |
+| `POST /api/sessions/:id/topic` **raw body** = clip 1 (`fetch(url,{method:'POST',headers:{'Content-Type':blob.type},body:blob})`) | Backend transcribes the topic answer | `200 { topic, bouncer_line }` — `topic` ≤ 60 chars sanitised, `bouncer_line` is the filled "start LARPing about {topic}" line. Measured ≈ 2.7–3 s warm (14–18 s cold first call) |
+| `POST /api/sessions/:id/submit` **raw body** = clip 2, same as above | Submit the LARP clip for judging | `202 { status: "processing" }` |
+| `GET /api/sessions/:id/result` | Poll with backoff (below) until done | `200 { status: "processing" }` (also returned defensively if `done` but report missing), or `200 { status: "done", access: "granted"\|"denied", review_line, highlights: string[] }` (0–3), or `200 { status: "error", message: "Judging failed, please play again" }` — judging failure is **not** an HTTP error |
+| `DELETE /api/sessions/:id` | Discard everything for this session | `204` (idempotent, even for unknown ids) |
 
 Notes:
-- **Render all returned text as plain text** (`textContent`), never as HTML. `topic` and `highlights` come from the player's own speech.
-- Upload limit: keep each clip **≤ 25 MB** (about 3 minutes at ~1 Mbps). Longer clips are rejected with `413`.
-- `highlights` (optional, ≤ 3 short strings) are playful callouts such as "Claimed 100% accuracy — bold!". They are for fun, not proof.
-- The result is a fictional game judgment. Do not present facial expressions, nervousness or vocal features as proof of actual dishonesty. The backend only uses the audio content; video is discarded.
-- Poll with backoff and a client-side timeout (~60 s) with a friendly retry state.
+- **Render all returned text as plain text** (`textContent`), never as HTML. `topic`, `bouncer_line`, `review_line`, `highlights` and scenario text are untrusted (they derive from the player's speech).
+- **Allowed clip `Content-Type`s** (parameters like `;codecs=opus` are fine): `audio/webm`, `video/webm`, `audio/mp4`, `video/mp4`, `audio/ogg`, `audio/wav`, `audio/x-wav`, `audio/mpeg`. Anything else → `415 unsupported_media_type`. Empty body → `400 validation_failed`.
+- **Upload limit:** each clip ≤ **25 MiB** (server cap; about 3 minutes at ~1 Mbps). Over → `413 payload_too_large`. (Admin JSON bodies over 64 KiB also → `413` — the player frontend does not send those.)
+- **Topic/submit state rules:** topic may be repeated while the session is `created`/`topic_done` (e.g. after `422 no_speech` — re-ask and re-record clip 1; the session stays usable). Topic on a `processing`/`done`/`error` session, and submit on an `error`/already-submitted session, → `409 already_submitted`. Submit before a successful topic → `409 topic_required`. Never re-submit a clip; resume polling instead.
+- **Error codes the frontend must handle** (shape `{"error":"<code>","message":"…","details":[…]}`): `400 validation_failed` · `401 unauthorized` (body is **exactly** `{"error":"unauthorized"}` + `WWW-Authenticate: Bearer`; public routes never need a token — if you see this, it's a frontend bug) · `404 not_found` (unknown/expired session or scenario) · `410 gone` (expired+swept — treat like `not_found`) · `409 topic_required`/`already_submitted`/`conflict` · `413 payload_too_large` · `415 unsupported_media_type` · `422 no_speech` (topic clip < 1 intelligible word) · `429 rate_limited` (120/min/IP on `scenarios/random` + all `sessions` routes incl. DELETE; **not** `/api/health`, not admin; honour `Retry-After`) · `503 ai_unavailable` (backend AI not configured) · `500 internal_error`. Handle judging failure via the `200 {status:"error"}` result above.
+- `highlights` are ≤ 3 short playful callouts (e.g. "Claimed 100% accuracy — bold!"). They are for fun, not proof. The result is a fictional game judgment: do not present facial/vocal features as proof of dishonesty. The backend only uses audio content; video is discarded and never sent to a model.
+- **Polling advice:** judge takes ≈ 9–12 s measured (spikes possible). Poll `GET /result` with exponential backoff (e.g. 500 ms → 3 s cap), honour an abort when the player leaves, and use a ~60 s client timeout with a friendly "still deciding / discard & replay" state. `Cache-Control: no-store` is sent on all `/api/*` responses.
+- **CORS:** set the backend's `CORS_ORIGINS` to your exact origin(s) before a tunneled demo (unset = `*`, dev only).
+
+**Frontend integration checklist**
+- [ ] Base URL from config/env only (mock `http://localhost:8794` via `npm run mock:game`, real `8787` or the tunnel/domain URL) — never hard-coded.
+- [ ] One `getUserMedia` stream, two `MediaRecorder` clips; raw-body `fetch` with `Content-Type: blob.type` for both uploads; mime fallback `video/webm` → `video/mp4`; stop tracks on verdict/discard/unmount.
+- [ ] Create session from the fetched `scenario_id` (or empty body); keep `session_id` in memory only.
+- [ ] Show `bouncer_line` verbatim; handle `no_speech` by re-asking the topic (session reusable); never build bouncer/review lines client-side.
+- [ ] After submit (`202`), poll with backoff + abort + ~60 s timeout; render `access`/`review_line`/`highlights` as plain text; handle `200 {status:"error"}` as a replay state.
+- [ ] Handle `400/404/409/410/413/415/422/429/503/500` per the table above (branch on `error` code, honour `Retry-After`).
+- [ ] `DELETE /api/sessions/:id` on discard/replay (fire-and-forget `fetch(..., {keepalive:true})` on page hide); consent screen before any recording.
 
 The backend owns the evaluation logic and the bouncer's review lines. The frontend renders the returned game outcome.
 

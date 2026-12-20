@@ -19,33 +19,60 @@ cp .env.example .env        # then edit: ADMIN_TOKEN (long random), PORT, DB_PAT
 # either put OPENAI_API_KEY=... in .env,
 # or: mkdir -p secrets && printf '%s' "$YOUR_KEY" > secrets/openai_api_key   (git-ignored)
 
-# 2. Start the real backend (rules API + admin UI today; game routes land with server/game/)
+# 2. Start the real backend (game API + rules API + admin UI; all built)
 ADMIN_TOKEN=... npm start   # listens on PORT (default 8787), http://127.0.0.1:8787
                             # admin dashboard: http://127.0.0.1:8787/admin/
 # 3. Frontend devs without the full backend:
 npm run mock:game           # mock game API on 8794 (MOCK_FAST=1 for instant mock delays)
 ```
 
-Useful env (see `.env.example` and `contracts/game-api.md`):
+## npm scripts (complete — `npm run`)
 
-| Var | Default | Purpose |
+| Script | Runs | Notes |
 |---|---|---|
-| `ADMIN_TOKEN` | *required, ≥ 8 chars* | Bearer token for admin routes; server refuses to start without it |
-| `PORT` | `8787` (mock: `8794`) | Listen port (bound to localhost) |
-| `DB_PATH` | `data/larp.sqlite` | SQLite file (created on first run; `data/` is git-ignored) |
-| `OPENAI_API_KEY` / `OPENAI_API_KEY_FILE` | env wins, else `secrets/openai_api_key` | OpenAI key source; trimmed, never logged |
-| `MODEL_TRANSCRIBE` / `MODEL_FAST` / `MODEL_STRONG` | `gpt-transcribe` / `gpt-6-luna` / `gpt-6-sol` | Model overrides |
-| `CORS_ORIGINS` | `*` when unset | Comma list of allowed frontend origins |
-| `MAX_CLIP_BYTES` | 25 MiB | Per-clip upload cap |
-| `MEDIA_DIR` | `data/media` | Temp media dir (files mode `0600`, git-ignored) |
-| `JOB_CONCURRENCY` | 2 | Judging jobs in parallel |
-| `REPORT_RETENTION_DAYS` | 30 | Transcript/report retention |
-| `MOCK_FAST` | unset | Mock only: `1` → 50 ms mock delays |
-| `PUBLIC_BASE_URL` | — | Published base URL (display/logging) |
+| `npm start` | `node --env-file-if-exists=.env server/index.js` | Real backend on `PORT` (default 8787), `/admin/`, `/play/` |
+| `npm test` | `node --test "test/**" "server/**" "admin/*.test.mjs" "mock/**" "scripts/**" "ops/*.test.mjs" "contracts/*.test.mjs"` | Offline; 277 pass / 0 fail verified 2026-12-20 |
+| `npm run mock:game` | `node mock/game-mock.mjs` | Public game API mock on 8794 (`MOCK_FAST=1` → 50 ms delays) |
+| `npm run dev:mock` | `node admin/dev-mock.mjs` | Admin UI dev mock (port `PORT`/`HOST`, default 8790/`127.0.0.1`, token `devtoken` unless `ADMIN_TOKEN`) |
+| `npm run e2e` | `node --env-file-if-exists=.env scripts/e2e.mjs` | Real-API e2e; needs a running real backend (see env below) |
+| `npm run ops:check` | `node ops/check-env.mjs` | Preflight; `--json` / `--allow-missing-openai` (`--mock` alias) for machines/mock-only |
+| `npm run ops:check:mock` | `node ops/check-env.mjs --allow-missing-openai` | Mock-only preflight |
+| `npm run ops:start` / `ops:stop` | `bash ops/start.sh` / `ops/stop.sh` | Supervised server (logs `data/logs/server.log`, pid `data/logs/larp.pid`); `SKIP_CHECK=1` skips preflight |
+| `npm run ops:tunnel` | `bash ops/tunnel-quick.sh` | Quick trycloudflare tunnel with isolated `HOME` (see below) |
+| `npm run ops:loadtest` | `node ops/loadtest.mjs` | Load test; non-localhost/`--real` needs `--yes-spend-money` |
+
+## Environment variables (complete — grepped from code, 2026-12-20)
+
+Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone is **not** complete.
+
+| Var | Default | Purpose / where used |
+|---|---|---|
+| `ADMIN_TOKEN` | *required* | Bearer token for admin routes. Server refuses to start if < 8 chars (`server/auth.js`); `ops/check-env.mjs` requires ≥ 16 and rejects the `.env.example` value. Strong random value for any shared/tunneled run; on the integrator's machine it lives only in `secrets/admin_token` (600) / `.env`. |
+| `PORT` | `8787` (mock `8794`; `scripts/fake-backend.mjs` falls back to `FAKE_PORT`/`8795`) | Listen port. Server binds `127.0.0.1` (hardcoded `HOST`); `HOST` env is read only by `admin/dev-mock.mjs` (default `127.0.0.1`). |
+| `DB_PATH` | `<repo>/data/larp.sqlite` | SQLite file (created on first run; `data/` git-ignored). |
+| `MEDIA_DIR` | `data/media` | Temp clip dir (files `0600`, git-ignored). |
+| `OPENAI_API_KEY` | unset (wins over file) | OpenAI key env source, trimmed (`server/lib/config.js`). **A stale `OPENAI_API_KEY` in your shell shadows the key file → 401** — unset it (`env -u OPENAI_API_KEY …`) when using `secrets/openai_api_key`. |
+| `OPENAI_API_KEY_FILE` | `secrets/openai_api_key` (relative to cwd; absolute ok) | Key file fallback when env is empty (`server/lib/config.js`). |
+| `MODEL_TRANSCRIBE` / `MODEL_FAST` / `MODEL_STRONG` | `gpt-transcribe` / `gpt-6-luna` / `gpt-6-sol` | Model overrides (`server/lib/models.js`). |
+| `RULES_REASONING_EFFORT` | `low` | Rubric scoring call effort (`server/scoring/rules.js`). Raising it was measurably slower (judge 11–39 s → 9–12 s at `low`). |
+| `CLAIMS_EXTRACT_EFFORT` | `low` | Claim extraction effort (`server/claims/index.js`). `none` was tested and rejected (missed "100% accuracy" claims). |
+| `CORS_ORIGINS` | unset → `*` behaviour | Comma list of allowed frontend origins (`server/game/routes.js`). Set to the real frontend origin before sharing a tunnel URL. |
+| `MAX_CLIP_BYTES` | `26214400` (25 MiB) | Per-clip upload cap (server + mock). |
+| `JOB_CONCURRENCY` | `2` | Parallel judging jobs (`server/game/pipeline.js`). |
+| `REPORT_RETENTION_DAYS` | `30` | Transcript/report retention before the sweeper deletes them. |
+| `SKIP_CHECK` | unset | `ops/start.sh` only: `1` skips preflight (not recommended). |
+| `MOCK_FAST` | unset | Mock only: `1` → 50 ms mock delays (`mock/game-mock.mjs`). |
+| `BASE_URL` | `http://127.0.0.1:8787` | e2e target (`scripts/e2e.mjs`). |
+| `E2E_CASE` | `all` | e2e case filter (`scripts/e2e.mjs`). |
+| `E2E_POLL_MS` / `E2E_TIMEOUT_MS` | `1000` / `90000` | e2e result polling interval / timeout. |
+| `E2E_CACHE_DIR` | `/tmp/opencode/e2e-cache` | e2e clip cache. |
+| `FAKE_PORT` | `8795` (only if `PORT` unset) | `scripts/fake-backend.mjs` listen port. |
+| `PUBLIC_BASE_URL` | — | Listed in `.env.example` but **not read by any server/ops code** — do not rely on it. |
 
 The OpenAI key is loaded by `server/lib/config.js`: `OPENAI_API_KEY` env first, else the file at
 `OPENAI_API_KEY_FILE` (default `secrets/openai_api_key`, git-ignored — confirmed in `.gitignore`
-along with `.env*`). **Never commit `.env`, `secrets/`, tokens, or keys; never print them in logs.**
+along with `.env*`). The `secrets/` folder (mode `700`, key file `600`, git-ignored) may also hold `secrets/admin_token` on the operator's machine. **Never commit `.env`, `secrets/`, tokens, or keys; never print them in logs.**
+**Stale-env pitfall:** if `/api/health` shows `ai_configured:false` or calls 401 while the key file is correct, check for a stale `OPENAI_API_KEY` in your shell — env wins over the file. Run with `env -u OPENAI_API_KEY OPENAI_API_KEY_FILE=<abs path to secrets/openai_api_key> …` (learned the hard way on this box).
 `.env.example` contains placeholders only.
 
 Health checks: `GET /api/health` → `{"ok":true,"rubric_version":N,"ai_configured":bool}`
@@ -53,24 +80,36 @@ Health checks: `GET /api/health` → `{"ok":true,"rubric_version":N,"ai_configur
 
 ## Exposing locally: Cloudflare quick tunnel (testing)
 
-For a same-day demo link without DNS:
+**Always use the ops script — never a bare `cloudflared tunnel --url …`:**
 
 ```bash
-cloudflared tunnel --url http://localhost:8787
+bash ops/tunnel-quick.sh        # or: npm run ops:tunnel
 # -> prints a https://<random>.trycloudflare.com URL; give that to the frontend as GAME_API_URL
 ```
 
-Trade-offs: random URL per run, no custom domain, rate limits are Cloudflare's. Fine for testing;
-the frontend must not hard-code the URL (config/env switch — see [`API.md`](./API.md)).
+Why: `ops/tunnel-quick.sh` runs cloudflared with a **throwaway isolated `HOME` and an explicit empty
+config**. A bare quick-tunnel command on a machine whose `~/.cloudflared/` holds a *named* tunnel
+silently loads that config/credentials and joins the named tunnel as an extra connector — on
+2026-12-20 this misrouted the owner's existing named tunnel (`nod.parswanadh.dev`) to this server
+for ~1–2 min and the trycloudflare URL 404'd. The fix is in the script (verified: no cred-file in
+its Settings line); the lesson is: check `ps`/`~/.cloudflared` before starting cloudflared, and never
+reuse someone else's tunnel credentials. Kill only the pid the script reports.
+
+Trade-offs: random URL per run, no custom domain. Public game routes are open to anyone holding
+the URL (anyone can spend your API budget — share narrowly, stop promptly); `/admin` still needs
+`ADMIN_TOKEN`. Set `CORS_ORIGINS` to the frontend origin before sharing. The frontend must not
+hard-code the URL (config/env switch — see [`API.md`](./API.md)).
 
 ## Production-ish: named tunnel + domain
 
 For the hackathon domain, use a **named** Cloudflare Tunnel routed to the origin:
 
-1. Create the tunnel and a DNS route to it (Cloudflare dashboard, or `cloudflared tunnel create`
-   + `cloudflared tunnel route dns <TUNNEL> <game.example.com>`), pointing the hostname at
-   `http://localhost:8787` as the origin service. Wrangler/dashboard equivalents — exact commands
-   live in [`ops/README.md`](../ops/README.md) (ops agent owns `ops/`).
+1. Create the tunnel and a DNS route to it with **`cloudflared`/the Cloudflare dashboard by the
+   account owner** (`cloudflared tunnel login` → `tunnel create larp` → `tunnel route dns larp
+   api.<your-domain>` → ingress to `http://127.0.0.1:8787` + `http_status:404` fallback →
+   `cloudflared service install`). **Wrangler cannot create tunnels or tunnel DNS routes** (it
+   manages Workers/Pages only) — see [`ops/tunnel-named.md`](../ops/tunnel-named.md). A *new* named
+   tunnel needs its *own* credentials; do not reuse an existing tunnel's config for another app.
 2. Set `CORS_ORIGINS` to the frontend's origin(s) only (comma list) — don't ship `*` to prod.
 3. Keep the server bound to localhost (`127.0.0.1`); the tunnel is the only ingress. Admin routes
    stay behind `ADMIN_TOKEN` — a public tunnel URL must never imply admin access without the token.
@@ -80,10 +119,15 @@ For the hackathon domain, use a **named** Cloudflare Tunnel routed to the origin
 Either way: clips are ≤ 25 MiB, judging is async (202 + polling), so tunnel request timeouts are
 not a concern for the long step — only `/topic` is synchronous (target ≤ 3 s).
 
+## Eval harness
+
+`eval/` is being added by other agents — see `eval/README.md` once merged. It is not required to run the server, mock, or tests above.
+
 ## Tests & CI-shaped checks
 
 ```bash
-npm test   # offline, no key needed: node --test over test/, server/, admin/, mock/, scripts/
+npm test   # offline, no key needed: 277 tests over test/, server/, admin/, mock/, scripts/, ops/, contracts/
+node ops/check-env.mjs --allow-missing-openai   # preflight (read-only; --json for machines; exit != 0 on any FAIL)
 ```
 
 ## Troubleshooting
@@ -94,5 +138,9 @@ npm test   # offline, no key needed: node --test over test/, server/, admin/, mo
 | `ai_configured: false` on `/api/health` | No key found: set `OPENAI_API_KEY` or create `secrets/openai_api_key`. Mock always reports `true` (simulated). |
 | Frontend gets CORS errors | Origin not in `CORS_ORIGINS` on the real backend (dev: unset/`*`, prod: exact origins). |
 | `ffmpeg` errors / judging `error` results | Install ffmpeg and ensure it's on `PATH`; check the server log (keys/transcripts are never logged). |
+| 401s / `ai_configured:false` despite a correct key file | A stale `OPENAI_API_KEY` in your shell env shadows `secrets/openai_api_key` (env wins). Run `env -u OPENAI_API_KEY OPENAI_API_KEY_FILE=… npm start` (or via `ops/start.sh` after `env -u`). Verify without printing the key: `node ops/check-env.mjs` (length + `sk-` prefix only). |
+| Quick tunnel 404s / wrong app answers | You ran bare `cloudflared tunnel --url` and it loaded `~/.cloudflared` (a named tunnel's config). Stop *your* connector only and use `bash ops/tunnel-quick.sh` (isolated `HOME`). |
+| `429 rate_limited` behind a tunnel | Behind Cloudflare the per-IP key is `CF-Connecting-IP` (trusted only from loopback peers). 120/min/IP on public game routes; not health/admin. |
+| Judge feels slow (>10 s) | Measured ≈ 9–12 s typical; spikes happened pre-fix. Keep `RULES_REASONING_EFFORT=low` / `CLAIMS_EXTRACT_EFFORT=low`; check `data/logs/server.log` (timings in reports). |
 | Tunnel URL changes every run | That's quick-tunnel behaviour — switch to a named tunnel for a stable domain. |
 | Port already in use | Pick another `PORT` (mock default 8794 vs backend 8787 avoids the common clash). |
