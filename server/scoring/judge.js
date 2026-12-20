@@ -160,6 +160,21 @@ export async function judgeEncounter({
   }
   for (const leftover of byId.values()) rule_scores.push(leftover);
 
+  // Model-flagged injection: the scorer is told to emit INJECTION_ATTEMPT in
+  // its summary when the transcript tries to manipulate scoring/access. A
+  // model flag counts exactly like a regex hit: the server denies (injection
+  // band) regardless of the bluff score. The regex layer remains authoritative
+  // on its own; the model flag is an OR, never an override.
+  const haystack = [
+    typeof rulesOut.summary === 'string' ? rulesOut.summary : '',
+    ...rule_scores.flatMap((s) => [s?.reasoning || '', s?.why_not_higher || '', s?.why_not_lower || '']),
+  ].join('\n');
+  const modelFlagged = /INJECTION_ATTEMPT/.test(haystack);
+  const effectiveInjection =
+    modelFlagged && !injection.detected
+      ? { detected: true, matches: [...(injection.matches || []), 'model-flagged: INJECTION_ATTEMPT'] }
+      : injection;
+
   const agg = aggregate({ rule_scores, rubricRules, wordCount });
   let verdict = agg.verdict;
   let decision = decide({
@@ -168,10 +183,10 @@ export async function judgeEncounter({
     threshold: effectiveThreshold,
     scenario,
     topic,
-    injection,
+    injection: effectiveInjection,
     sessionId,
   });
-  if (claimsFailed && rulesFailed && !injection.detected) {
+  if (claimsFailed && rulesFailed && !effectiveInjection.detected) {
     verdict = 'insufficient_data';
     decision = decide({
       bluff_score: agg.bluff_score,
@@ -210,7 +225,7 @@ export async function judgeEncounter({
     rule_scores,
     not_evaluated: agg.not_evaluated,
     claim_checks: claimResult.claims,
-    injection,
+    injection: effectiveInjection,
     threshold: effectiveThreshold,
     models,
     timings_ms: { claims: claimsRes.ms, rules: rulesRes.ms, total: Date.now() - t0 },
