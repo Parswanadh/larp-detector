@@ -36,7 +36,7 @@ test('aggregate ex3: all rules video / none evaluated -> 0 / insufficient_data',
   assert.equal(out.verdict, 'insufficient_data');
 });
 
-test('aggregate: sparse evidence must not read as full confidence (CR-01)', { todo: 'CR-01 confidence denominator excludes not_evaluated weight' }, () => {
+test('aggregate: sparse evidence must not read as full confidence (CR-01)', () => { // fixed in PR #26 (was todo)
   const rules = [rule('a', 10)]; for (let i = 1; i < 10; i++) rules.push(rule('r' + i, 10));
   const out = aggregate({ rubricRules: rules, rule_scores: [score('a', 0, 1)], wordCount: 200 });
   // PRD §8a as written: confidence = Σ(w·c)/Σ(w over enabled) = 10/100 = 0.1 -> insufficient_data
@@ -53,13 +53,13 @@ test('pickBand edges at default threshold 50 (correct today)', () => {
   assert.equal(pickBand({ ...base, bluff_score: 75 }), 'denied_hard');
 });
 
-test('threshold below 15 must deny bluff_score >= threshold (CR-02)', { todo: 'CR-02 granted_strong checked before threshold in pickBand/decide' }, () => {
+test('threshold below 15 must deny bluff_score >= threshold (CR-02)', () => { // fixed in PR #26 (was todo)
   const d = decide({ bluff_score: 12, verdict: 'mixed', threshold: 10, topic: 'chess', injection: false, sessionId: 's' });
   assert.equal(d.access, 'denied'); // PRD §8c: granted iff bluff_score < threshold
 });
 
 // ---------- sanitising / unicode ----------
-test('sanitizeTopic must not split a surrogate pair at the 60-char cap (CR-13)', { todo: 'CR-13 slice(0,60) can leave a lone surrogate' }, () => {
+test('sanitizeTopic must not split a surrogate pair at the 60-char cap (CR-13)', () => { // fixed in PR #26 (was todo)
   const s = sanitizeTopic('x'.repeat(59) + '😀😀😀');
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s), false);
 });
@@ -80,7 +80,7 @@ test('rate limiter: limit + retryAfter within a window (correct today)', () => {
   assert.equal(rl.check('ip', t0 + 300).ok, false);
 });
 
-test('rate limiter: no 2x burst across a fixed-window boundary (CR-12)', { todo: 'CR-12 fixed window allows 2*limit around boundary' }, () => {
+test('rate limiter: no 2x burst across a fixed-window boundary (CR-12)', { todo: 'CR-12 STILL OPEN: server/game/limits.js:23-27 fixed window resets count at window boundary, allowing 2*limit straddling it (still fails 2026 fix wave)' }, () => {
   const rl = new RateLimiter({ limit: 3, windowMs: 1000 });
   const t0 = 1_000_000;
   const accepted = [];
@@ -89,7 +89,7 @@ test('rate limiter: no 2x burst across a fixed-window boundary (CR-12)', { todo:
 });
 
 // ---------- AI client timeout ----------
-test('ai client: timeout covers response BODY read, not just headers (CR-08)', { todo: 'CR-08 timer cleared before readBodyText; hung body hangs forever' }, async () => {
+test('ai client: timeout covers response BODY read, not just headers (CR-08)', async () => { // fixed in PR #27 (was todo)
   const hangingFetch = async () => ({ ok: true, status: 200, headers: new Map(), text: () => new Promise(() => {}), json: async () => ({}) });
   const ai = createAi({ apiKey: 'sk-test-test', fetchImpl: hangingFetch, timeoutMs: 80, retries: 0 });
   const outcome = await Promise.race([

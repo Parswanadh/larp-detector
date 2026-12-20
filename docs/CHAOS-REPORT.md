@@ -42,6 +42,21 @@ Items marked (reading) were confirmed by code inspection against a passing/faili
 rejects oversized Content-Length up front, but the route rethrows the plain error and `sendError` maps it to 500 —
 same root cause as #26 (BUG-02). Treat #25 as BUG-02-affected in production wiring.
 
+## Status after fix wave (16:40)
+
+Supersedes the TODO rows in the table above (rows 5, 11, 15, 23, 26 and the #25 footnote):
+
+| Scenario / bug | Status after fix wave (16:40) |
+|---|---|
+| 5 / BUG-05 topic transcribe hang | Fixed in PR #28 — `BUG-TIMEOUT topic transcribe hangs` test passes (504 timeout) |
+| 11 / BUG-03 MediaError x4 on topic | Fixed in PR #28 — all 4 topic MediaError tests pass |
+| 15 / BUG-01 10 parallel submits | Fixed in PR #28 — exactly-one-202 test passes |
+| 18 expired mid-job sweep (CR-07) | Fixed in PR #28 — sweeper test now asserts the live job survives and publishes done |
+| 23 / BUG-04 restart recovery | Fixed in PR #28 — restart test passes (terminal, not stuck processing) |
+| 25 huge Content-Length | Fixed via BUG-02 in PR #28 — oversized-body test passes with 413; this row's own assert remains loose (413 or closed) |
+| 26 / BUG-02 oversized body | Fixed in PR #28 — `more bytes than declared` test passes (413, no leak) |
+| All other rows (1-4, 6-10, 12-14, 16, 17, 19-22, 24, 27, 28) | Unchanged — PASS before and after the fix wave; re-verified green in this wave |
+
 ## Prioritised fix list (code-level)
 
 ### BUG-01 HIGH — double-submit race: exactly-one-202 violated (verified by test: 5x202)
