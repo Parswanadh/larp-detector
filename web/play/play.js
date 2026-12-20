@@ -606,6 +606,7 @@ async function judge(run) {
     }
     if (r.json.status === 'done') {
       stopSpeaking();
+      setStatusLine('');
       step('larpEndToVerdictTextMs', 'larpClipEnd');
       dispatch('RESULT_READY'); // -> verdict
       renderResult(r.json);
@@ -623,8 +624,8 @@ async function judge(run) {
     // processing: stage / queue_position drive the status line
     const stage = r.json.stage || 'judging';
     setStatusLine(stage === 'queued'
-      ? `Judging… queued${r.json.queue_position ? ` (#${r.json.queue_position})` : ''}`
-      : `Judging… ${stage}`);
+      ? `Queued${r.json.queue_position ? ` (#${r.json.queue_position})` : ''} — judging almost…`
+      : stage === 'transcribing' ? 'Listening back to your pitch…' : 'Judging your pitch…');
     useFiller();
     delay = pollDelayMs(attempt++);
   }

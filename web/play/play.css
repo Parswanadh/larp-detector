@@ -50,7 +50,7 @@ body {
 
 .state-label { margin: 14px 0 4px; font-size: 1.35rem; font-weight: 750; min-height: 1.6em; }
 .caption { margin: 0 auto; max-width: 52ch; min-height: 3.1em; font-size: 1.08rem; color: #e9e0ff; }
-.caption:empty::before { content: "…"; color: var(--muted); }
+
 .status-line { margin: 4px 0 0; color: var(--gold); min-height: 1.3em; font-size: .92rem; }
 .primary-row { margin-top: 14px; display: flex; justify-content: center; }
 .hint { color: var(--muted); font-size: .85rem; margin: 8px 0 2px; }
