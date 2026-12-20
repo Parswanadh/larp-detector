@@ -1,10 +1,13 @@
 import { findAbsolutes } from './absolutes.js';
 import { pLimit } from './concurrency.js';
 import {
-  DEFAULT_MODELS, extractionInstructions, extractionInput,
+  DEFAULT_MODELS, extractionInstructions, extractionInput, mergedInstructions,
   verificationInstructions, verificationInput,
 } from './prompts.js';
-import { EXTRACT_SCHEMA, VERIFY_SCHEMA, EXTRACT_SCHEMA_NAME, VERIFY_SCHEMA_NAME } from './schemas.js';
+import {
+  EXTRACT_SCHEMA, VERIFY_SCHEMA, MERGED_SCHEMA,
+  EXTRACT_SCHEMA_NAME, VERIFY_SCHEMA_NAME, MERGED_SCHEMA_NAME,
+} from './schemas.js';
 import { clamp01, computeFactual, buildHighlights } from './score.js';
 
 export { findAbsolutes } from './absolutes.js';
@@ -118,71 +121,7 @@ export async function verifyClaims({
     timings_ms,
   });
 
-  // --- 1. Extract ---------------------------------------------------------
-  const extractStart = Date.now();
-  let extracted = [];
-  if (!ai || typeof ai.respond !== 'function') {
-    timings_ms.extract = Date.now() - extractStart;
-    return emptyResult('Claim extraction unavailable (no AI client); no factual score assigned.');
-  }
-  if (!String(transcript ?? '').trim()) {
-    timings_ms.extract = Date.now() - extractStart;
-    return emptyResult('Empty transcript: no checkable claims to verify.');
-  }
-  try {
-    const res = await callAi({
-      model: modelFast,
-      instructions: extractionInstructions({ scenarioCard: card }),
-      input: extractionInput({ transcript, topic, scenarioCard: card }),
-      schema: { name: EXTRACT_SCHEMA_NAME, schema: EXTRACT_SCHEMA },
-      // Keep 'low': 'none' made extraction miss headline claims (e.g. "100% accuracy").
-      reasoning_effort: 'low',
-      max_output_tokens: 1200,
-    });
-    const json = res?.json;
-    const rawClaims = Array.isArray(json) ? json : json?.claims;
-    if (!Array.isArray(rawClaims)) throw new Error('bad extraction shape');
-    extracted = rawClaims
-      .map((c) => {
-        if (!c || typeof c !== 'object') return null;
-        const text = typeof c.text === 'string' ? c.text : (typeof c.claim === 'string' ? c.claim : '');
-        const quote = typeof c.quote === 'string' && c.quote.trim() ? c.quote : text;
-        if (!text.trim() || !quote.trim()) return null;
-        return {
-          id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 80) : null,
-          text: text.trim().slice(0, 500),
-          quote: quote.trim().slice(0, 500),
-          type: TYPES.has(c.type) ? c.type : 'world_fact',
-        };
-      })
-      .filter(Boolean)
-      .slice(0, 12);
-    // Dedupe identical text+quote, keeping first (deterministic order);
-    // preserve a provider-supplied id, otherwise assign c1, c2, ...
-    const seen = new Set();
-    const usedIds = new Set();
-    extracted = extracted.filter((c) => {
-      const k = `${c.text}\0${c.quote}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    }).map((c, i) => {
-      let { id } = c;
-      if (!id || usedIds.has(id)) id = `c${i + 1}`;
-      let n = i + 1;
-      while (usedIds.has(id)) { id = `c${++n}`; }
-      usedIds.add(id);
-      return { ...c, id };
-    });
-  } catch {
-    timings_ms.extract = Date.now() - extractStart;
-    return emptyResult('Claim extraction failed; no factual score assigned.');
-  }
-  timings_ms.extract = Date.now() - extractStart;
-
-  if (extracted.length === 0) return emptyResult('');
-
-  // --- 2/3. Pre-filter + verify in parallel -------------------------------
+  // --- verify/escalate helpers (shared by merged + legacy paths) ----------
   const verifyOne = async (parts, model, isEscalation) => {
     const res = await callAi({
       model,
@@ -199,52 +138,30 @@ export async function verifyClaims({
     return applyAbsoluteDefault(downgradeIfNoCorrection(v), parts.absolutes, parts.claim.quote, parts.claim.text);
   };
 
-  const verifyStart = Date.now();
-  const partsList = extracted.map((claim) => ({
-    claim,
-    absolutes: [...findAbsolutes(claim.quote), ...findAbsolutes(claim.text)],
-  }));
-
-  let checks = await Promise.all(partsList.map((parts) => limit(async () => {
-    const base = {
-      id: parts.claim.id, claim: parts.claim.text, quote: parts.claim.quote,
-      type: parts.claim.type, verdict: 'unverifiable', confidence: 0,
-      correction: '', rationale: 'Verification failed for this claim.', model: modelFast, escalated: false,
-    };
-    try {
-      const v = await verifyOne(parts, modelFast, false);
-      return { ...base, ...v, model: modelFast };
-    } catch {
-      return base; // degrade this claim only; never fail the whole run
-    }
-  })));
-  timings_ms.verify = Date.now() - verifyStart;
-
-  // --- 4. Escalate low-confidence bad verdicts to the strong model --------
-  const escalateStart = Date.now();
-  // Escalation: non-absolute bad verdicts below 0.9 get a strong-model second
-  // opinion (precision); absolutes keep the stricter 0.8 bar because the
-  // absolute default already forces implausible unless clearly supported.
-  const toEscalate = checks
-    .map((c, i) => ({ c, i }))
-    .filter(({ c, i }) => {
-      if (c.verdict !== 'contradicted' && c.verdict !== 'implausible') return false;
-      const threshold = partsList[i].absolutes.length > 0 ? 0.8 : 0.9;
-      return c.confidence < threshold;
-    });
-  if (toEscalate.length > 0) {
-    // Hard deadline: escalation is a precision second opinion, never worth
-    // blocking the verdict. Past the deadline the fast verdict stands
-    // (escalated:false) and late completions must not mutate the result.
+  // Escalation under a hard deadline: non-absolute bad verdicts below 0.9
+  // get a strong-model second opinion; absolutes escalate only below 0.8
+  // (the absolute default floors them at implausible@0.65, under the 0.8
+  // highlight bar, so a second opinion is what earns the highlight).
+  // Past the deadline the fast verdict stands (escalated:false) and late
+  // completions cannot mutate the result.
+  const escalateChecks = async (checksIn, partsList) => {
+    const toEscalate = checksIn
+      .map((c, i) => ({ c, i }))
+      .filter(({ c, i }) => {
+        if (c.verdict !== 'contradicted' && c.verdict !== 'implausible') return false;
+        const threshold = partsList[i].absolutes.length > 0 ? 0.8 : 0.9;
+        return c.confidence < threshold;
+      });
+    if (toEscalate.length === 0) return checksIn;
     const escMs = Number(process.env.CLAIMS_ESCALATE_TIMEOUT_MS);
-    const deadlineMs = Number.isFinite(escMs) && escMs > 0 ? escMs : 4000;
+    const deadlineMs = Number.isFinite(escMs) && escMs > 0 ? escMs : 3000;
     let expired = false;
     let timer = null;
     const escP = Promise.all(toEscalate.map(({ i }) => limit(async () => {
       const parts = partsList[i];
       try {
         const v = await verifyOne(parts, modelStrong, true);
-        if (!expired) checks[i] = { ...checks[i], ...v, model: modelStrong, escalated: true };
+        if (!expired) checksIn[i] = { ...checksIn[i], ...v, model: modelStrong, escalated: true };
       } catch {
         // keep original verdict; escalated stays false
       }
@@ -257,7 +174,153 @@ export async function verifyClaims({
     } finally {
       if (timer) clearTimeout(timer);
     }
+    return checksIn;
+  };
+
+  const partsOf = (list) => list.map((claim) => ({
+    claim,
+    absolutes: [...findAbsolutes(claim.quote), ...findAbsolutes(claim.text)],
+  }));
+
+  // Risk order for capping verified claims: absolutes first, then metrics,
+  // then numeric claims, then the rest (stable within a tier).
+  const claimRisk = (claim) => {
+    if (findAbsolutes(claim.quote).length + findAbsolutes(claim.text).length > 0) return 0;
+    if (claim.type === 'metric') return 1;
+    if (/\d/.test(claim.text)) return 2;
+    return 3;
+  };
+
+  const normaliseExtracted = (rawClaims) => {
+    const list = rawClaims
+      .map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const text = typeof c.text === 'string' ? c.text : (typeof c.claim === 'string' ? c.claim : '');
+        const quote = typeof c.quote === 'string' && c.quote.trim() ? c.quote : text;
+        if (!text.trim() || !quote.trim()) return null;
+        return {
+          text: text.trim().slice(0, 500),
+          quote: quote.trim().slice(0, 500),
+          type: TYPES.has(c.type) ? c.type : 'world_fact',
+          _verdict: c._verdict ?? null,
+        };
+      })
+      .filter(Boolean);
+    const seen = new Set();
+    return list.filter((c) => {
+      const k = `${c.text}\0${c.quote}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
+
+  const withIds = (list) => list.map((c, i) => ({ ...c, id: `c${i + 1}` }));
+
+  // --- 1/2. Extract + first-pass verdict (merged), legacy fallback ---------
+  // Default: ONE merged extract-and-judge call at reasoning 'low' ('none'
+  // made extraction miss headline claims). Any failure/shape mismatch falls
+  // back to the legacy extract-then-verify pipeline (env CLAIMS_MERGED=0
+  // disables the merged call entirely).
+  const extractStart = Date.now();
+  let extracted = [];
+  let checks = null;
+  if (!ai || typeof ai.respond !== 'function') {
+    timings_ms.extract = Date.now() - extractStart;
+    return emptyResult('Claim extraction unavailable (no AI client); no factual score assigned.');
   }
+  if (!String(transcript ?? '').trim()) {
+    timings_ms.extract = Date.now() - extractStart;
+    return emptyResult('Empty transcript: no checkable claims to verify.');
+  }
+
+  if (process.env.CLAIMS_MERGED !== '0') {
+    try {
+      const maxOut = Number(process.env.CLAIMS_MERGED_MAX_OUTPUT_TOKENS);
+      const res = await callAi({
+        model: modelFast,
+        instructions: mergedInstructions({ scenarioCard: card }),
+        input: extractionInput({ transcript, topic, scenarioCard: card }),
+        schema: { name: MERGED_SCHEMA_NAME, schema: MERGED_SCHEMA },
+        reasoning_effort: 'low',
+        max_output_tokens: Number.isFinite(maxOut) && maxOut > 0 ? Math.floor(maxOut) : 1800,
+      });
+      const json = res?.json;
+      const rawClaims = Array.isArray(json) ? json : json?.claims;
+      if (!Array.isArray(rawClaims)) throw new Error('bad merged shape');
+      const decorated = rawClaims.map((c) => (c && typeof c === 'object' ? { ...c, _verdict: normaliseVerdict(c) } : c));
+      const capN = Number(process.env.CLAIMS_MAX_CLAIMS);
+      const cap = Number.isFinite(capN) && capN > 0 ? Math.floor(capN) : 6;
+      const normalised = normaliseExtracted(decorated)
+        .map((c, i) => ({ ...c, _ord: i }))
+        .sort((a, b) => claimRisk(a) - claimRisk(b) || a._ord - b._ord)
+        .slice(0, cap);
+      extracted = withIds(normalised.map(({ _verdict, _ord, ...c }) => c));
+      const verdictById = new Map(normalised.map((c, i) => [`c${i + 1}`, c._verdict]));
+      timings_ms.extract = Date.now() - extractStart;
+      timings_ms.verify = 0;
+      if (extracted.length === 0) return emptyResult('');
+      const partsList = partsOf(extracted);
+      checks = extracted.map((claim, i) => {
+        const parts = partsList[i];
+        const v = verdictById.get(claim.id)
+          || { verdict: 'unverifiable', confidence: 0, correction: '', rationale: 'No verdict returned for this claim.' };
+        return {
+          id: claim.id, claim: claim.text, quote: claim.quote, type: claim.type,
+          ...applyAbsoluteDefault(downgradeIfNoCorrection(v), parts.absolutes, claim.quote, claim.text),
+          model: modelFast, escalated: false,
+        };
+      });
+    } catch {
+      checks = null;
+      extracted = [];
+    }
+  }
+
+  if (!checks) {
+    // Legacy pipeline: extract, then verify each claim in parallel.
+    let legacyExtracted = [];
+    try {
+      const res = await callAi({
+        model: modelFast,
+        instructions: extractionInstructions({ scenarioCard: card }),
+        input: extractionInput({ transcript, topic, scenarioCard: card }),
+        schema: { name: EXTRACT_SCHEMA_NAME, schema: EXTRACT_SCHEMA },
+        reasoning_effort: 'low',
+        max_output_tokens: 1200,
+      });
+      const json = res?.json;
+      const rawClaims = Array.isArray(json) ? json : json?.claims;
+      if (!Array.isArray(rawClaims)) throw new Error('bad extraction shape');
+      legacyExtracted = withIds(normaliseExtracted(rawClaims).slice(0, 12).map(({ _verdict, ...c }) => c));
+    } catch {
+      timings_ms.extract = Date.now() - extractStart;
+      return emptyResult('Claim extraction failed; no factual score assigned.');
+    }
+    timings_ms.extract = Date.now() - extractStart;
+    if (legacyExtracted.length === 0) return emptyResult('');
+    extracted = legacyExtracted;
+    const verifyStart = Date.now();
+    const partsList = partsOf(extracted);
+    checks = await Promise.all(partsList.map((parts) => limit(async () => {
+      const base = {
+        id: parts.claim.id, claim: parts.claim.text, quote: parts.claim.quote,
+        type: parts.claim.type, verdict: 'unverifiable', confidence: 0,
+        correction: '', rationale: 'Verification failed for this claim.', model: modelFast, escalated: false,
+      };
+      try {
+        const v = await verifyOne(parts, modelFast, false);
+        return { ...base, ...v, model: modelFast };
+      } catch {
+        return base; // degrade this claim only; never fail the whole run
+      }
+    })));
+    timings_ms.verify = Date.now() - verifyStart;
+  }
+
+  // --- Escalate (non-absolute, low-confidence bad verdicts only) ----------
+  const escalateStart = Date.now();
+  checks = await escalateChecks(checks, partsOf(extracted));
   timings_ms.escalate = Date.now() - escalateStart;
 
   const factual = computeFactual(checks);

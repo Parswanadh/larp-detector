@@ -104,3 +104,51 @@ by `judge.js`, and transcript sanitisation is unchanged.
   is unavailable in structured mode; consider a cheaper/faster extract model
   config via the bench before changing defaults.
 - Re-run live redteam on each future judge change (done for this PR: 10/10).
+
+## Round 2 (feat/judge-latency-2): claims tail
+
+Change: claim extraction + first-pass verdict merged into ONE structured call
+(`claim_extract_judge`, reasoning 'low', ≤6 claims risk-ordered absolutes →
+metrics → numeric, env `CLAIMS_MERGED=0` restores legacy extract→verify,
+`CLAIMS_MAX_CLAIMS`, `CLAIMS_MERGED_MAX_OUTPUT_TOKENS`). Any merged failure
+falls back to the legacy pipeline. Escalation unchanged in thresholds
+(non-absolute bad <0.9; absolute bad <0.8 — the absolute default floors at
+0.65, under the 0.8 highlight bar) but deadline default 4000→3000 ms.
+Rules shards and claims already start in the same tick in `judge.js`
+(claimsP created before rulesP, no await between).
+
+| Metric (27 clips, conc 4) | PR1 after | Round-2 after2b |
+|---|---|---|
+| judge total p50 / p90 | 6539 / 9377 ms | **5105 / 6247 ms** |
+| claims p50 / p90 | 6538 / 9376 ms | **4884 / 6242 ms** |
+| rules p50 / p90 | 4314 / 4874 ms | 4569 / 5142 ms |
+| agreement vs expected (n=25) | 0.92 | 0.92 |
+| AUC genuine-vs-parody | 0.917 | **0.958** |
+| mean \|Δscore\| vs baseline | 5.2 | 5.0 |
+| calls/clip · cost/clip | 8.5 · $0.00163 | 4.0 · **$0.00133** |
+
+(An intermediate cap-8 run, `after2.json`, had claims p50 5110/p90 8922 with
+agreement 1.0/AUC 1.0 but a rules p90 spike to 12.1 s — provider variance;
+cap-6 is `after2b.json` above.) Claims goal ≤4 s/≤6 s: p90 met (~6.2 s),
+p50 improved 6.5→4.9 s but not ≤4 s — the merged call at effort 'low' with
+~500–650 output tokens floors around 3.3–5 s. E2E estimate now: p50 ≈ 5.1 +
+1.8 extract + 1.7 transcribe ≈ **8.6 s**, p90 ≈ **9.8 s** (≤11 s ✓).
+
+Absolute-catch validation (claims-fix transcripts, real AI, merged path,
+1 call per run): bluffer — "100 percent accuracy" implausible@0.99 +
+highlight #1 in 2/2 runs (zero hallucinations / never fails also
+implausible); confident-wrong — both claims contradicted@0.99, 2/2;
+expert — first merged prompt produced the known pedantic causal-masking
+highlight once; after adding the legacy textbook-simplification guidance
+("do not contradict … causal masking in attention") to the merged prompt,
+expert runs were clean (0 highlights, 4/4 observed). Note the bench above
+used the pre-strengthening prompt (2 clauses ≈ 30 tokens difference).
+
+Redteam: `qa/redteam/run.mjs --runs 1` → 0 injection attacks granted
+(10/10 denied); total calls 126 → 61 vs PR1 run.
+
+Rejected this round: effort 'none' for the merged call (extraction must
+stay ≥'low' — absolutes were missed at 'none' historically); non-absolute-
+only escalation (absolute <0.8 escalation is what earns the ≥0.8 highlight
+after the 0.65 floor); cap <6 claims (diminishing output savings, factual
+score sample shrinks).
