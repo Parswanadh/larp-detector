@@ -8,8 +8,20 @@ import { sanitizeTopicLocal } from './pipeline.js';
 
 const DEFAULT_ALLOWED = ['audio/webm','video/webm','audio/mp4','video/mp4','audio/ogg','audio/wav','audio/x-wav','audio/mpeg'];
 
+const FAKE_GREETINGS = [
+  'Hey, welcome in — I am the bouncer. What topic are you here to talk about tonight?',
+  'Evening. Rope stays put until I hear it: what topic are you bringing me?',
+  'Well look who it is. Tell me your topic first, then we will talk expertise.',
+  'Halt there, friend — in a good way. What is your topic tonight?',
+  'Welcome to the velvet rope. Pitch me a topic and try to sound like you own it.',
+  'Hey hey. I run the door and the questions: what topic do you know inside out?',
+  'Nice to see you. Before anything: which topic are you here to talk about?',
+  'Step up, step up. Give me your topic and convince me you are its number one fan.',
+];
+
 export function createFakeAi({ topic, respond } = {}) {
   const calls = [];
+  let greetingIdx = 0;
   const ai = {
     calls,
     async respond(args) {
@@ -29,7 +41,7 @@ export function createFakeAi({ topic, respond } = {}) {
         return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
       }
       if (!args.schema && /greeting/i.test(String(args.instructions||''))) {
-        const greeting = 'Hey, welcome in — I am the bouncer. What topic are you here to talk about tonight?';
+        const greeting = FAKE_GREETINGS[greetingIdx++ % FAKE_GREETINGS.length];
         return { text: greeting, json:null, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
       }
       if (!args.schema && /Reply with the single word/.test(String(args.instructions||''))) {

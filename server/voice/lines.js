@@ -67,6 +67,10 @@ function withBudget(promiseFn, ms, signal) {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
+// Bump when the greeting prompt/instructions below change: the greeting pool
+// (server/voice/greeting-pool.js) hashes this into its invalidation key.
+export const GREETING_PROMPT_VERSION = 'greeting-v1';
+
 const fastModel = (models) => models?.fast || process.env.MODEL_FAST || 'gpt-6-luna';
 
 export function fallbackGreeting(scenario) {

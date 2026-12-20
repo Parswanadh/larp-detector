@@ -7,7 +7,8 @@ import { ApiError, discardBody, notFound, sendJson, unauthorized, validationFail
 import { slugify } from '../rules/validate.js';
 import { transaction, nowIso } from '../db.js';
 import { getRealtimeMintCount, getScenario, getSessionLine, getThreshold, publicScenario, releaseRealtimeMint, reserveRealtimeMint, rowToScenario, sessionLineTexts, setThreshold, upsertSessionLine } from './db.js';
-import { extractTopicAndReply, generateGreeting, generateReviewLines } from '../voice/lines.js';
+import { extractTopicAndReply, fallbackGreeting, generateGreeting, generateReviewLines } from '../voice/lines.js';
+import { createGreetingPool } from '../voice/greeting-pool.js';
 import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
 import { createTts } from '../voice/tts.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
@@ -147,6 +148,44 @@ export function createGameHandler(opts={}) {
     throw Object.assign(new Error('tts_unavailable'), { code: 'tts_unavailable', status: 503 });
   };
   const evictTtsText = (text) => { try { resolveTts()?.evictText?.(text); } catch {} };
+  // --- greeting pool (background pre-generation; GREETING_POOL_SIZE=0 ⇒ legacy inline generation) ---
+  // onWarm uses the existing TTS synthesize() cache-warming path (no tts*.js edits):
+  // pooled lines are pre-synthesised as they are generated, so speak {kind:'greeting'}
+  // is a cache hit. All errors are swallowed; the pool never throws to a request.
+  const greetingPool = opts.greetingPool || deps.greetingPool || createGreetingPool({
+    size: opts.greetingPoolSize ?? deps.greetingPoolSize ?? process.env.GREETING_POOL_SIZE,
+    concurrency: opts.greetingPoolConcurrency ?? deps.greetingPoolConcurrency,
+    timeoutMs: opts.greetingPoolTimeoutMs ?? opts.greetingTimeoutMs ?? deps.greetingPoolTimeoutMs,
+    backoffBaseMs: opts.greetingPoolBackoffBaseMs,
+    backoffMaxMs: opts.greetingPoolBackoffMaxMs,
+    promptVersion: opts.greetingPromptVersion,
+    generateGreeting: linesImpl.generateGreeting,
+    ai,
+    getModels: () => resolveModels(deps.models || opts.models),
+    onWarm: (text) => { synthesizeSpeech(text).catch(() => {}); },
+  });
+  const greetingPoolEnabled = greetingPool.enabled !== false && Number(greetingPool.size ?? greetingPool.target ?? 0) > 0;
+  const poolTake = (scenario) => {
+    try {
+      if (typeof greetingPool.takeGreeting === 'function') { const r = greetingPool.takeGreeting(scenario); return typeof r === 'string' ? r : (r?.greeting || null); }
+      if (typeof greetingPool.take === 'function') { const r = greetingPool.take(scenario); return typeof r === 'string' ? r : (r?.greeting || null); }
+    } catch {}
+    return null;
+  };
+  const poolSyncScenario = (scenario) => {
+    try {
+      if (!scenario) return;
+      if (typeof greetingPool.syncScenario === 'function') greetingPool.syncScenario(scenario);
+      else if (typeof greetingPool.invalidate === 'function') greetingPool.invalidate(scenario?.id, scenario);
+    } catch {}
+  };
+  // Warm the pool at startup for all enabled scenarios (background, never blocks listen).
+  try {
+    if (greetingPoolEnabled && typeof greetingPool.warm === 'function') {
+      const rows = db.prepare('SELECT * FROM scenarios WHERE enabled=1').all();
+      greetingPool.warm(rows.map(rowToScenario)).catch(() => {});
+    }
+  } catch {}
   // --- realtime (own paths: deps.realtimeMint|opts.realtime* in tests, env+keyfile in prod) ---
   let _defaultMinter = null;
   const resolveRealtimeMint = async ({ sessionId, scenario, topic }) => {
@@ -456,6 +495,7 @@ export function createGameHandler(opts={}) {
   sweepTimer.unref?.();
 
   async function close(){
+    try { greetingPool.stop?.(); } catch {}
     try { warmTimer.stop(); } catch {}
     clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop(); pollLimiter.stop();
     await queue.close(5000).catch(()=>{});
@@ -506,18 +546,27 @@ export function createGameHandler(opts={}) {
         const ts=nowIso(); const exp=new Date(Date.now()+sessionTtlMs).toISOString();
         db.prepare(`INSERT INTO sessions(id,scenario_id,rubric_version,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?)`)
           .run(id,scenario.id,latestRubricVersion(),'created',ts,exp,ts);
-        // Voice: generated greeting (2.5s hard budget inside, template fallback),
-        // stored server-side so `speak {kind:'greeting'}` can never be arbitrary text.
+        // Voice: greeting from the background pool (never generated at request
+        // time when the pool is enabled), stored server-side so
+        // `speak {kind:'greeting'}` can never be arbitrary text. Empty pool
+        // (cold start) ⇒ deterministic template fallback + background refill
+        // kicked by the pool. Pool disabled (GREETING_POOL_SIZE=0) ⇒ legacy
+        // inline generation with its 2.5s hard budget, unchanged.
         let greeting;
-        try {
-          const models0 = await resolveModels(deps.models || opts.models);
-          greeting = await linesImpl.generateGreeting({ ai, scenario, models: models0 });
-        } catch { greeting = undefined; }
-        if (!greeting) greeting = `${scenario.script?.intro || "Halt. I'm the bouncer."} ${scenario.script?.ask_topic || "What's your topic?"}`.replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (greetingPoolEnabled) {
+          greeting = poolTake(scenario) || fallbackGreeting(scenario);
+        } else {
+          try {
+            const models0 = await resolveModels(deps.models || opts.models);
+            greeting = await linesImpl.generateGreeting({ ai, scenario, models: models0 });
+          } catch { greeting = undefined; }
+          if (!greeting) greeting = `${scenario.script?.intro || "Halt. I'm the bouncer."} ${scenario.script?.ask_topic || "What's your topic?"}`.replace(/\s+/g, ' ').trim().slice(0, 240);
+          if (ai?.respond && !Array.isArray(ai.calls)) { resolveModels(deps.models || opts.models).then((m) => warmOnce({ ai, models: m })).catch(() => {}); }
+        }
         try { upsertSessionLine(db, id, 'greeting', greeting); } catch {}
-        // Pre-synthesise greeting audio + warm the fast model (fire-and-forget).
+        // Pre-synthesise greeting audio (fire-and-forget; pooled lines are
+        // already cache-warmed by the pool's onWarm hook, so this is a hit).
         synthesizeSpeech(greeting).catch(() => {});
-        if (ai?.respond && !Array.isArray(ai.calls)) { resolveModels(deps.models || opts.models).then((m) => warmOnce({ ai, models: m })).catch(() => {}); }
         return sendJson(res, 201, { session_id: id, scenario_id: scenario.id, expires_at: exp, greeting });
       }
       if(rest.length===2 && method==='DELETE'){
@@ -795,6 +844,7 @@ export function createGameHandler(opts={}) {
           const ts=nowIso();
           db.prepare(`INSERT INTO scenarios(id,name,mission,character_json,script_json,templates_json,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`)
             .run(id,value.name,value.mission,value.character_card?JSON.stringify(value.character_card):null,JSON.stringify(value.script),JSON.stringify(value.templates),value.enabled?1:0,ts,ts);
+          poolSyncScenario(getScenario(db,id)); // warm (or exclude when disabled) in the background
           return sendJson(res,201,getScenario(db,id));
         }
         if(rest.length===2&&method==='PUT'){
@@ -816,6 +866,11 @@ export function createGameHandler(opts={}) {
           if(fullErrors.length) throw bad(fullErrors);
           db.prepare(`UPDATE scenarios SET name=?,mission=?,character_json=?,script_json=?,templates_json=?,enabled=?,updated_at=? WHERE id=?`)
             .run(next.name,next.mission,next.character_card?JSON.stringify(next.character_card):null,JSON.stringify(next.script),JSON.stringify(next.templates),next.enabled?1:0,nowIso(),existing.id);
+          // Persona-hash invalidation: edited/disabled scenarios drop their
+          // pooled greetings and refill in the background; persona-irrelevant
+          // edits (templates/mission) keep the pool. (No DELETE scenario route
+          // exists; PUT enabled=false is the disable path.)
+          poolSyncScenario(getScenario(db,existing.id));
           return sendJson(res,200,getScenario(db,existing.id));
         }
         if(rest.length===2&&method==='GET'){
@@ -866,6 +921,6 @@ export function createGameHandler(opts={}) {
     }
     return false;
   }
-  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter};
+  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter, greetingPool};
 }
 export { validateScenarioObject };
