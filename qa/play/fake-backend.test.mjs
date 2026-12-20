@@ -76,10 +76,11 @@ test('result carries score/required consistent with access; polling shows stages
   const early = await (await fetch(`${base}/api/sessions/${s.session_id}/result`)).json();
   assert.equal(early.status, 'processing');
   assert.ok(['queued', 'transcribing', 'judging'].includes(early.stage));
-  await new Promise((r) => setTimeout(r, 350));
-  const res = await fetch(`${base}/api/sessions/${s.session_id}/result`);
+  // Poll for the terminal result with a generous deadline (was a fixed 350ms
+  // sleep that CPU load could exceed) instead of sleeping a guessed duration.
+  let res; let j;
+  { const t0 = Date.now(); for (;;) { res = await fetch(`${base}/api/sessions/${s.session_id}/result`); j = await res.json(); if (j.status === 'done' || j.status === 'error') break; if (Date.now() - t0 > 15000) throw new Error(`result not terminal after 15000ms: ${JSON.stringify(j)}`); await new Promise((r) => setTimeout(r, 20)); } }
   assert.match(res.headers.get('server-timing') || '', /dur=/);
-  const j = await res.json();
   assert.equal(j.status, 'done');
   assert.equal(j.required, FAKE_REQUIRED);
   assert.ok(Number.isInteger(j.score) && j.score >= 0 && j.score <= 100);

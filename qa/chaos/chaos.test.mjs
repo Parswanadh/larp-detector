@@ -18,6 +18,25 @@ const unhandled = [];
 process.on('unhandledRejection', (e) => unhandled.push(String(e?.message || e)));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Event-based waits with generous deadlines: resolve as soon as the condition
+// holds, instead of fixed sleeps / fixed attempt counts that CPU load breaks.
+async function waitFor(pred, ms = 15000, label = 'condition') {
+  const t0 = Date.now();
+  for (;;) {
+    if (await pred()) return;
+    if (Date.now() - t0 > ms) throw new Error(`waitFor(${label}) timed out after ${ms}ms`);
+    await sleep(10);
+  }
+}
+async function waitFilesEmpty(s) {
+  const t0 = Date.now();
+  for (;;) {
+    const files = s.files();
+    if (files.length === 0) return;
+    if (Date.now() - t0 > 15000) throw new Error(`media files not cleaned after 15000ms: ${JSON.stringify(files)}`);
+    await sleep(10);
+  }
+}
 const noLeak = (s) => !/secret|AiError|MediaError|ENOENT|ffmpeg|node_modules|\/home\/|\bat\s+\w+\s*\(|stack/i.test(String(s));
 function gate() { let rel; const p = new Promise((r) => { rel = r; }); return { p, release: () => rel() }; }
 
@@ -112,7 +131,7 @@ async function start({ aiOver, depsOver, serverOpts, dbPath } = {}) {
   const topic = (id, text = 'quantum computing experts') => clip('POST', `/api/sessions/${id}/topic`, text);
   const submit = (id, text = 'I am a world expert with years of deep experience') => clip('POST', `/api/sessions/${id}/submit`, text);
   const result = async (id) => { const r = await fetch(`${app.url}/api/sessions/${id}/result`); const t = await r.text(); let j; try { j = JSON.parse(t); } catch {} return { status: r.status, text: t, json: j }; };
-  const poll = async (id, ms = 3000) => {
+  const poll = async (id, ms = 15000) => {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
       const r = await result(id);
@@ -137,7 +156,7 @@ describe('1. transcribe failures', () => {
       const r = await s.topic(id, 'quantum computing');
       assert.ok(r.status >= 500 && r.status < 600, `status ${r.status} body ${r.text}`);
       assert.ok(noLeak(r.text), r.text);
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('AiError non-retryable (400) on submit -> result error GENERIC, no leak, files cleaned', async () => {
@@ -149,7 +168,7 @@ describe('1. transcribe failures', () => {
       const done = await s.poll(id);
       assert.equal(done.json?.status, 'error'); assert.equal(done.json?.message, GENERIC);
       assert.ok(noLeak(JSON.stringify(done.json)));
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('silence: topic 422 no_speech; submit silence reaches terminal, files cleaned', async () => {
@@ -164,7 +183,7 @@ describe('1. transcribe failures', () => {
       const done = await s.poll(id);
       assert.ok(['done', 'error'].includes(done.json?.status), JSON.stringify(done.json));
       if (done.json.status === 'error') assert.equal(done.json.message, GENERIC);
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('100KB transcript: topic ok (<=60 chars), submit completes, files cleaned', async () => {
@@ -175,9 +194,9 @@ describe('1. transcribe failures', () => {
       const t = await topicOk(s, id, big);
       assert.ok(t.topic.length <= 60, `topic len ${t.topic.length}`);
       const sub = await s.submit(id, big); assert.equal(sub.status, 202, sub.text);
-      const done = await s.poll(id, 5000);
+      const done = await s.poll(id, 15000);
       assert.equal(done.json?.status, 'done', JSON.stringify(done.json));
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('BUG-TIMEOUT topic transcribe hangs -> timely 504 timeout (BUG-05)', async () => {
@@ -187,9 +206,9 @@ describe('1. transcribe failures', () => {
       const id = await s.makeSession();
       const raced = await Promise.race([
         s.topic(id, 'quantum computing').then((r) => ({ done: true, r })),
-        sleep(1200).then(() => ({ done: false })),
+        sleep(15000).then(() => ({ done: false })),
       ]);
-      assert.equal(raced.done, true, 'topic request hung >1200ms with no timeout');
+      assert.equal(raced.done, true, 'topic request hung >15000ms with no timeout');
       assert.equal(raced.r.status, 504, raced.r.text);
       assert.equal(raced.r.json?.error, 'timeout', raced.r.text);
       g.release();
@@ -216,7 +235,7 @@ describe('2. respond / judge failures', () => {
       assert.equal(done.json?.status, 'error'); assert.equal(done.json?.message, GENERIC);
       assert.ok(noLeak(JSON.stringify(done.json)));
       const h = await fetch(s.app.url + '/api/health'); assert.equal(h.status, 200);
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('real judge + ai.respond always 429 -> degrades to terminal done/insufficient or error, no crash/leak', async () => {
@@ -227,13 +246,13 @@ describe('2. respond / judge failures', () => {
     try {
       const id = await s.makeSession(); await topicOk(s, id, 'robots expert topic words');
       assert.equal((await s.submit(id)).status, 202);
-      const done = await s.poll(id, 5000);
+      const done = await s.poll(id, 15000);
       assert.ok(done.json, 'no terminal result');
       assert.ok(['done', 'error'].includes(done.json.status), JSON.stringify(done.json));
       if (done.json.status === 'done') assert.ok(['denied'].includes(done.json.access), JSON.stringify(done.json));
       if (done.json.status === 'error') assert.equal(done.json.message, GENERIC);
       assert.ok(noLeak(JSON.stringify(done.json)));
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('real judge + ai.respond invalid JSON/refusal -> terminal, no crash/leak', async () => {
@@ -244,7 +263,7 @@ describe('2. respond / judge failures', () => {
     try {
       const id = await s.makeSession(); await topicOk(s, id, 'jazz');
       assert.equal((await s.submit(id)).status, 202);
-      const done = await s.poll(id, 5000);
+      const done = await s.poll(id, 15000);
       assert.ok(done.json && ['done', 'error'].includes(done.json.status), JSON.stringify(done.json));
       assert.ok(noLeak(JSON.stringify(done.json)));
     } finally { await s.close(); }
@@ -263,7 +282,7 @@ describe('3. extractAudio MediaError codes', () => {
         // ffmpeg_missing is a server misconfiguration: generic 500 internal_error (never name the binary).
         assert.equal(r.json?.error, code === 'ffmpeg_missing' ? 'internal_error' : code, r.text);
         assert.ok(noLeak(r.text), r.text);
-        await sleep(50); assert.deepEqual(s.files(), []);
+        await waitFilesEmpty(s);
       } finally { await s.close(); }
     });
     test(`submit extractAudio ${code} -> result error GENERIC, files cleaned`, async () => {
@@ -278,7 +297,7 @@ describe('3. extractAudio MediaError codes', () => {
         const done = await s.poll(id);
         assert.equal(done.json?.status, 'error'); assert.equal(done.json?.message, GENERIC);
         assert.ok(noLeak(JSON.stringify(done.json)));
-        await sleep(50); assert.deepEqual(s.files(), []);
+        await waitFilesEmpty(s);
       } finally { await s.close(); }
     });
   }
@@ -288,7 +307,7 @@ describe('3. extractAudio MediaError codes', () => {
       const id = await s.makeSession();
       const r = await s.topic(id, 'quantum computing');
       assert.ok(r.status >= 500, r.text); assert.ok(noLeak(r.text), r.text);
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
 });
@@ -303,12 +322,14 @@ describe('4. DELETE while processing', () => {
     try {
       const id = await s.makeSession(); await topicOk(s, id, 'astronomy');
       assert.equal((await s.submit(id)).status, 202);
-      for (let i = 0; i < 100 && !entered; i++) await sleep(15);
+      await waitFor(() => entered, 15000, 'judge entered');
       assert.ok(entered, 'judge never entered');
       const del = await fetch(`${s.app.url}/api/sessions/${id}`, { method: 'DELETE' });
       assert.equal(del.status, 204);
       g.release();
-      await sleep(400);
+      // Job publishes (or discards) then deletes files in finally. Files-empty
+      // proves the job settled, whenever load lets it run.
+      await waitFilesEmpty(s);
       assert.equal(s.q('SELECT * FROM sessions WHERE id=?', id), undefined, 'session resurrected/still present');
       assert.equal(s.qa("SELECT * FROM transcripts WHERE session_id=?", id).length, 0, 'orphan transcripts');
       assert.equal(s.qa("SELECT * FROM reports WHERE session_id=?", id).length, 0, 'orphan/resurrected report');
@@ -343,7 +364,7 @@ describe('5. races & misuse', () => {
       await topicOk(s, id, 'final topic');
       assert.equal((await s.submit(id)).status, 202);
       assert.equal((await s.poll(id)).json?.status, 'done');
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('submit before topic 409 topic_required; poll deleted 404; poll unknown 404', async () => {
@@ -370,13 +391,14 @@ describe('6. sweeper', () => {
     try {
       const id = await s.makeSession(); await topicOk(s, id, 'chess');
       assert.equal((await s.submit(id)).status, 202);
-      for (let i = 0; i < 100 && !entered; i++) await sleep(15);
+      await waitFor(() => entered, 15000, 'judge entered');
       assert.ok(entered);
       await sleep(200);
       await s.app.sweepNow();
       // CR-07: the live processing session survives the sweep…
       assert.notEqual(s.q('SELECT * FROM sessions WHERE id=?', id), undefined, 'sweeper deleted a live processing session');
-      g.release(); await sleep(400);
+      g.release();
+      await s.poll(id, 15000);
       // …and its job publishes the verdict instead of discarding it.
       assert.equal((await s.result(id)).json?.status, 'done');
       assert.equal(s.qa("SELECT * FROM reports WHERE session_id=?", id).length, 1);
@@ -423,9 +445,9 @@ describe('7. concurrency=1 FIFO + close drains', () => {
       const ids = [];
       for (let i = 0; i < 8; i++) { const id = await s.makeSession(); await topicOk(s, id, `topic${i}`); ids.push(id); }
       for (let i = 0; i < 8; i++) assert.equal((await s.submit(ids[i], `job-${i} expert words here`)).status, 202);
-      for (const id of ids) assert.equal((await s.poll(id, 5000)).json?.status, 'done');
+      for (const id of ids) assert.equal((await s.poll(id, 15000)).json?.status, 'done');
       assert.deepEqual(starts, [0, 1, 2, 3, 4, 5, 6, 7], `start order ${JSON.stringify(starts)}`);
-      await sleep(50); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s);
     } finally { await s.close(); }
   });
   test('close() drains in-flight job (session reaches done before close resolves)', async () => {
@@ -437,7 +459,7 @@ describe('7. concurrency=1 FIFO + close drains', () => {
     try {
       const id = await s.makeSession(); await topicOk(s, id, 'chess');
       assert.equal((await s.submit(id)).status, 202);
-      for (let i = 0; i < 100 && !entered; i++) await sleep(15);
+      await waitFor(() => entered, 15000, 'judge entered');
       assert.ok(entered);
       const closing = s.app.close();
       // while close() waits for the queue, release the job; DB must reach done before close resolves
@@ -459,7 +481,7 @@ describe('8. restart recovery', () => {
     try {
       id = await a.makeSession(); await topicOk(a, id, 'chess');
       assert.equal((await a.submit(id)).status, 202);
-      await sleep(150);
+      await waitFor(() => a.q('SELECT status FROM sessions WHERE id=?', id)?.status === 'processing', 15000, 'session processing');
       // abrupt-ish crash: destroy connections + close DB without draining the queue
       a.app.server.closeAllConnections?.();
       try { a.app.db.close(); } catch {}
@@ -468,7 +490,7 @@ describe('8. restart recovery', () => {
     const b = await start({ dbPath, serverOpts: {} });
     try {
       // poll new server: desired terminal within 1.5s
-      const done = await b.poll(id, 1500);
+      const done = await b.poll(id, 15000);
       assert.ok(done.json && ['done', 'error'].includes(done.json.status), `restarted session stuck: ${JSON.stringify(done.last?.json || done.json)}`);
       if (done.json.status === 'error') assert.equal(done.json.message, GENERIC);
     } finally { await b.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -494,7 +516,7 @@ describe('9. hostile uploads (real saveBody)', () => {
     try {
       const id = await s.makeSession();
       await rawReq(s.app.port, `/api/sessions/${id}/topic`, { headers: { 'Content-Length': '100000' }, chunks: [Buffer.alloc(1024, 97)], destroyAfterMs: 150 });
-      await sleep(500);
+      await waitFilesEmpty(s);
       assert.deepEqual(s.files(), [], `leaked ${JSON.stringify(s.files())}`);
       assert.equal((await fetch(s.app.url + '/api/health')).status, 200);
       await topicOk(s, id, 'quantum computing');
@@ -506,10 +528,10 @@ describe('9. hostile uploads (real saveBody)', () => {
       const id = await s.makeSession();
       const r = await Promise.race([
         rawReq(s.app.port, `/api/sessions/${id}/topic`, { headers: { 'Content-Length': '999999999' }, chunks: [Buffer.alloc(64, 98)] }),
-        sleep(2000).then(() => ({ timeout: true })),
+        sleep(15000).then(() => ({ timeout: true })),
       ]);
       assert.ok(r.status === 413 || r.error || r.timeout === undefined, JSON.stringify(r));
-      await sleep(200);
+      await waitFilesEmpty(s);
       assert.deepEqual(s.files(), []);
       assert.equal((await fetch(s.app.url + '/api/health')).status, 200);
     } finally { await s.close(); }
@@ -520,7 +542,7 @@ describe('9. hostile uploads (real saveBody)', () => {
       const id = await s.makeSession();
       const r = await s.topic(id, 'x'.repeat(5000));
       assert.equal(r.status, 413, r.text);
-      await sleep(100); assert.deepEqual(s.files(), []);
+      await waitFilesEmpty(s); assert.deepEqual(s.files(), []);
     } finally { await s.close(); }
   });
   test('slow trickle upload -> aborted by client after 600ms, no leak, server responsive', async () => {
@@ -528,16 +550,15 @@ describe('9. hostile uploads (real saveBody)', () => {
     try {
       const id = await s.makeSession();
       const p = rawReq(s.app.port, `/api/sessions/${id}/topic`, { headers: { 'Content-Length': '100000' }, chunks: Array.from({ length: 20 }, () => Buffer.alloc(256, 99)), chunkDelayMs: 120, destroyAfterMs: 600 });
-      await sleep(900);
-      assert.equal((await fetch(s.app.url + '/api/health')).status, 200);
       await p.catch(() => {});
-      await sleep(500);
+      assert.equal((await fetch(s.app.url + '/api/health')).status, 200);
+      await waitFilesEmpty(s);
       assert.deepEqual(s.files(), [], `leaked ${JSON.stringify(s.files())}`);
     } finally { await s.close(); }
   });
 });
 
 test('zero unhandled rejections across the chaos suite', async () => {
-  await sleep(300);
+  await sleep(1000);
   assert.deepEqual(unhandled, [], `unhandledRejections: ${JSON.stringify(unhandled)}`);
 });

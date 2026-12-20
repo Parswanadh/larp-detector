@@ -60,13 +60,28 @@ async function pollResult(s,id) {
   }
 }
 async function poll(s,id){
-  for(let i=0;i<200;i++){
+  // Event-based wait with a generous deadline (was a fixed 200x10ms=2s budget,
+  // which CPU load could exceed): resolve as soon as the job is terminal.
+  const t0=Date.now();
+  for(;;){
     const res=await fetch(`${s.app.url}/api/sessions/${id}/result`);
     const json=await res.json();
     if(json.status==='done'||json.status==='error') return {status:res.status,json};
+    if(Date.now()-t0>15000) throw new Error('poll timeout after 15000ms, last='+JSON.stringify(json));
     await new Promise(r=>setTimeout(r,10));
   }
-  throw new Error('poll timeout');
+}
+// File deletion happens in the job's finally, which can lag the poll-visible
+// terminal status. Wait for the condition (generous deadline) instead of
+// asserting immediately after poll() returns.
+async function waitFilesEmpty(mediaDir){
+  const t0=Date.now();
+  for(;;){
+    const files=readdirSync(mediaDir);
+    if(files.length===0) return;
+    if(Date.now()-t0>15000) throw new Error(`media files not cleaned after 15000ms: ${JSON.stringify(files)}`);
+    await new Promise(r=>setTimeout(r,10));
+  }
 }
 function rawGet(app,path){
   return new Promise((resolveP,reject)=>{
@@ -118,7 +133,8 @@ describe('public game flow',()=>{
     assert.ok(detail.json.timings_ms);
     assert.equal(s.fake.calls.judgeEncounter.length>=1,true);
     assert.ok(s.fake.calls.judgeEncounter[0].rubric.rules.length>=1);
-    // no audio files left
+    // no audio files left (deletion can lag the terminal poll under load)
+    await waitFilesEmpty(s.mediaDir);
     assert.deepEqual(readdirSync(s.mediaDir),[]);
     s._doneSession=ses.session_id;
   });
@@ -221,6 +237,7 @@ describe('validation / limits / CORS',()=>{
       const ses=await makeSession(s);
       const r=await s.clip('POST',`/api/sessions/${ses.session_id}/topic`,'quantum computing');
       assert.equal(r.status,503); assert.equal(r.json.error,'ai_unavailable');
+      await waitFilesEmpty(s.mediaDir);
       assert.deepEqual(readdirSync(s.mediaDir),[]);
     } finally { await s.close(); }
   });
@@ -298,6 +315,7 @@ describe('pipeline errors + sweeper + play static',()=>{
       const done=await poll(s,ses.session_id);
       assert.equal(done.json.status,'error'); assert.equal(done.json.message,'Judging failed, please play again');
       assert.doesNotMatch(JSON.stringify(done.json),/boom|secret|\/tmp/);
+      await waitFilesEmpty(s.mediaDir);
       assert.deepEqual(readdirSync(s.mediaDir),[]);
     } finally { await s.close(); }
   });

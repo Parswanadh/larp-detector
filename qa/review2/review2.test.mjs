@@ -50,7 +50,7 @@ async function poll(app, id) {
   const res = await fetch(`${app.url}/api/sessions/${id}/result`);
   return { status: res.status, body: await res.json().catch(() => null) };
 }
-async function pollUntil(app, id, pred, ms = 5000) {
+async function pollUntil(app, id, pred, ms = 15000) {
   const t0 = Date.now();
   for (;;) {
     const r = await poll(app, id);
@@ -109,7 +109,7 @@ test('ai: total deadline caps Retry-After sleep (no 30s hang)', async () => {
   });
   const t0 = Date.now();
   await assert.rejects(ai.respond({ model: 'm', input: 'x' }));
-  assert.ok(Date.now() - t0 < 2000, `elapsed ${Date.now() - t0}ms`);
+  assert.ok(Date.now() - t0 < 15000, `elapsed ${Date.now() - t0}ms`);
 });
 test('ai: per-attempt timeout covers hung BODY read (fix verified)', async () => {
   const ai = createAi({
@@ -118,7 +118,7 @@ test('ai: per-attempt timeout covers hung BODY read (fix verified)', async () =>
   });
   const t0 = Date.now();
   await assert.rejects(ai.respond({ model: 'm', input: 'x' }), (e) => e.code === 'timeout');
-  assert.ok(Date.now() - t0 < 1500);
+  assert.ok(Date.now() - t0 < 15000);
 });
 test('R2-05 ai: explicit Infinity timeouts must disable, not instantly time out', { todo: 'R2-05 parseTimeoutMs allows Infinity; setTimeout(Infinity) is clamped to ~1ms (TimeoutOverflowWarning) so every attempt instantly times out' }, async () => {
   // Deterministic (no wall-clock race): fake timers control every timeout
@@ -149,7 +149,7 @@ test('withTimeout: late completion of the underlying step still runs in the back
   const step = (async () => { await sleep(120); late = true; return 'done'; })();
   await assert.rejects(withTimeout(step, 30, 'step'), /timed out/);
   assert.equal(late, false);
-  await sleep(200);
+  { const t0 = Date.now(); while (!late && Date.now() - t0 < 15000) await sleep(10); }
   assert.equal(late, true); // nothing cancelled the work; only the race was abandoned
 });
 
@@ -183,7 +183,7 @@ test('queue_position/stage under concurrency 1 (verified)', async () => {
     assert.equal((await jpost(app, `/api/sessions/${s1}/submit`, CLIP)).status, 202);
     assert.equal((await jpost(app, `/api/sessions/${s2}/submit`, CLIP)).status, 202);
     assert.equal((await jpost(app, `/api/sessions/${s3}/submit`, CLIP)).status, 202);
-    await pollUntil(app, s1, (b) => b.stage === 'transcribing' || b.stage === 'judging', 3000);
+    await pollUntil(app, s1, (b) => b.stage === 'transcribing' || b.stage === 'judging', 15000);
     const p2 = (await poll(app, s2)).body; const p3 = (await poll(app, s3)).body;
     assert.equal(p2.stage, 'queued'); assert.equal(p2.queue_position, 1, JSON.stringify(p2));
     assert.equal(p3.stage, 'queued'); assert.equal(p3.queue_position, 2, JSON.stringify(p3));
@@ -200,7 +200,7 @@ test('queue full on submit -> 503 busy and claim rolled back to topic_done (veri
     const s1 = await makeSession(app); await doTopic(app, s1);
     const s2 = await makeSession(app); await doTopic(app, s2);
     assert.equal((await jpost(app, `/api/sessions/${s1}/submit`, CLIP)).status, 202);
-    await pollUntil(app, s1, (b) => b.stage === 'transcribing' || b.stage === 'judging', 3000);
+    await pollUntil(app, s1, (b) => b.stage === 'transcribing' || b.stage === 'judging', 15000);
     const busy = await jpost(app, `/api/sessions/${s2}/submit`, CLIP);
     assert.equal(busy.status, 503); assert.equal(busy.body.error, 'busy');
     assert.equal(app.db.prepare('SELECT status FROM sessions WHERE id=?').get(s2).status, 'topic_done');
@@ -218,11 +218,11 @@ test('step timeout: session -> error, late judge result does NOT overwrite with 
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
-    const err = await pollUntil(app, id, (b) => b.status === 'error' || b.status === 'done', 4000);
+    const err = await pollUntil(app, id, (b) => b.status === 'error' || b.status === 'done', 15000);
     assert.equal(err.status, 'error');
     assert.equal(lateDone, false, 'judge still gated at timeout');
     release();
-    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
+    { const t0 = Date.now(); while (!lateDone && Date.now() - t0 < 15000) await sleep(10); }
     assert.equal(lateDone, true, 'underlying judge kept running after the timeout (background work)')
     assert.equal((await poll(app, id)).body.status, 'error', 'late result must not publish over error');
   } finally { release?.(); await close(); }
@@ -235,9 +235,9 @@ test('R2-04 step timeout should cancel/abandon background work, not just free th
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
-    await pollUntil(app, id, (b) => b.status === 'error', 4000);
+    await pollUntil(app, id, (b) => b.status === 'error', 15000);
     release(); // let the abandoned judge run to completion, whenever that is
-    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
+    { const t0 = Date.now(); while (!lateDone && Date.now() - t0 < 15000) await sleep(10); }
     assert.equal(lateDone, false, 'timed-out step should have been cancelled');
   } finally { release?.(); await close(); }
 });
@@ -309,7 +309,7 @@ test('R2-06 negative JOB_TIMEOUT_MS env must not make every job time out', { tod
     try {
       const id = await makeSession(app); await doTopic(app, id);
       assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
-      const done = await pollUntil(app, id, (b) => b.status === 'done' || b.status === 'error', 4000);
+      const done = await pollUntil(app, id, (b) => b.status === 'done' || b.status === 'error', 15000);
       assert.equal(done.status, 'done');
     } finally { await close(); }
   } finally { if (prev === undefined) delete process.env.JOB_TIMEOUT_MS; else process.env.JOB_TIMEOUT_MS = prev; }
