@@ -4,6 +4,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { REPO_ROOT } from './db.js';
 
 export const DEFAULT_ADMIN_DIR = resolve(REPO_ROOT, 'admin');
+export const DEFAULT_PLAY_DIR = resolve(REPO_ROOT, 'web', 'play');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -34,12 +35,19 @@ function plain(res, status, text, headers = {}) {
  * Returns true if the request was handled.
  */
 export function serveAdmin(req, res, pathname, adminDir = DEFAULT_ADMIN_DIR) {
-  if (pathname === '/admin') {
-    res.writeHead(301, { Location: '/admin/' });
+  return serveStaticPrefix(req, res, pathname, '/admin', adminDir);
+}
+export function servePlay(req, res, pathname, playDir = DEFAULT_PLAY_DIR) {
+  return serveStaticPrefix(req, res, pathname, '/play', playDir);
+}
+function serveStaticPrefix(req, res, pathname, prefix, dir) {
+  if (pathname === prefix) {
+    res.writeHead(301, { Location: prefix + '/' });
     res.end();
     return true;
   }
-  if (!pathname.startsWith('/admin/')) return false;
+  if (!pathname.startsWith(prefix + '/')) return false;
+  const adminDir = dir;
 
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     plain(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
@@ -48,7 +56,7 @@ export function serveAdmin(req, res, pathname, adminDir = DEFAULT_ADMIN_DIR) {
 
   let rel;
   try {
-    rel = decodeURIComponent(pathname.slice('/admin/'.length));
+    rel = decodeURIComponent(pathname.slice(prefix.length + 1));
   } catch {
     plain(res, 400, 'Bad Request');
     return true;
