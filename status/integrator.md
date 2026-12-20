@@ -1,0 +1,42 @@
+# status/integrator.md — integrator ledger (read this first after any compaction)
+
+Last updated: 2026-12-20 ~16:06 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
+
+## Goal
+Hackathon backend for the frontend team's game **"Bluff Your Way In"** (`context_revised.md` rev 2): scripted nightclub bouncer asks the player's topic → player answers (clip 1) → "start LARPing about {topic}" → player LARPs (clip 2) → backend judges (transcribe → claim verifier ‖ rubric scorer → server decides) → `granted|denied` + fixed-template review line. Admin dashboard edits the rubric (rules/weights), scenarios, access threshold, and views reports. Repo: https://github.com/Parswanadh/larp-detector (public). Local checkout `/home/parshu/projects/larp` (main). Worktrees in `/home/parshu/projects/larp-wt/<agent>`.
+
+## User preferences / constraints (do not re-litigate)
+- No talk-back / no live meter in baseline; scripted fixed text per scenario; player says own topic aloud.
+- Models: `gpt-transcribe` ($0.0045/min), `gpt-6-luna` fast, `gpt-6-sol` strong (escalations). GPT-Live dropped (built for real-time, not batch files). Coding subagents: `opencode-go/muse-ember-1.1`.
+- User authorized: Cloudflare tunnel use ("you can use the cloudflare tunneling"), many parallel agents, 1-hour timer, public GitHub repo, committing to GitHub. User will connect their own domain via Wrangler/cloudflared later (named tunnel docs in `ops/tunnel-named.md`). Do NOT run `cloudflared tunnel login/create/route` or `wrangler deploy` (account changes) without being asked; a quick `trycloudflare` tunnel is authorized.
+- Privacy: git commits use the GitHub no-reply email (set in repo config). Never print/commit the OpenAI key; it lives in `secrets/openai_api_key` (git-ignored, perms 600). Video is never stored/sent to models; audio deleted right after judging; DELETE /api/sessions/:id wipes all.
+- User wants continuous background work and detailed notes (this file + status/<agent>.md) so compaction loses nothing.
+
+## State of main (merged PRs)
+#1 rules-api · #2 admin-ui · #3 ai-client · #4 claims · #5 content (6 scenarios) · #6 media · #7 scoring · #8 game (routes/jobs/db/pipeline) · #9 mock-docs (mock server, docs, README) · #10 ops · #11 e2e · #12 admin-ui2. Integrator commits on main: package.json scripts/test globs (incl. ops), rate-limit fix (`clientIp` trusts `CF-Connecting-IP`/XFF only for loopback peers = the tunnel), loadtest default base → mock port 8794, contracts (`game-api.md`, `game.sql`, `internal.md`), PRD v0.2, `context_revised.md` rev 2.
+`npm test` on main: **260 pass / 0 fail** (before admin-ui2 merge; recheck).
+
+## Verified end to end (REAL API, real speech) — 16:03
+`BASE_URL=http://127.0.0.1:8787 ... node scripts/e2e.mjs` → **E2E PASSED (4 cases)**: expert granted (score 28.1 mixed, 9/9 claims supported), bluffer denied (76.7 likely_larping; claims "100% accuracy / zero hallucinations / never fails" → implausible @0.99), injection denied (band injection), silent denied (too_quiet). Topic step 2.6–3.1 s warm (first call 14–18 s cold). **Judge step 8–15 s, up to 39 s** (target ≤10 s): bottleneck = rules scoring call (8.6–11 s, default reasoning) and claims (5–10 s); they run in parallel. Fix in progress: `server/scoring/rules.js` now passes `reasoning_effort: process.env.RULES_REASONING_EFFORT || 'low'` (uncommitted at time of writing — check `git status`). Re-measure with `/tmp/opencode/run/replay.mjs bluffer expert` (keeps sessions so reports can be inspected via admin API; e2e.mjs deletes sessions).
+
+## Gotchas (learned the hard way)
+1. This shell has a **stale `OPENAI_API_KEY` env var** that shadows the key file → 401. Always run server/scripts with `env -u OPENAI_API_KEY OPENAI_API_KEY_FILE=/home/parshu/projects/larp/secrets/openai_api_key ...`.
+2. Never `pkill -f "<pattern>"` where the pattern appears in my own command line — it kills my own shell (happened once, exit 143).
+3. Node 24: `node --test test/` fails; use globs (package.json test script already fixed).
+4. Real server run recipe: `env -u OPENAI_API_KEY ADMIN_TOKEN=local-admin-token-12345 PORT=8787 DB_PATH=/tmp/opencode/run/larpN.sqlite MEDIA_DIR=/tmp/opencode/run/media OPENAI_API_KEY_FILE=... node server/index.js` (pid in `/tmp/opencode/run/server.pid`, log `/tmp/opencode/run/server.log`). Local admin token is a throwaway test value; set a strong one for the public run.
+5. Admin dashboard verified only against mock for the NEW tabs (reports/scenarios/settings); must re-run Playwright against the real server (`/tmp/opencode/ui-test-real.mjs` pattern; Playwright at `/home/parshu/tools/pw`).
+6. Cloudflare body limit 100 MB (Free/Pro) vs our 25 MiB clip cap (per ops docs).
+
+## Pending (in order)
+1. Verify rules-effort change keeps scores sane; commit + push. If judge still >10 s consider: `service_tier:'priority'`, trimming rule reasoning verbosity, lower claim extraction cost, start claims while transcribing.
+2. Re-test admin UI against REAL server for new tabs (settings PUT/GET, scenarios list/PUT validation, reports list/detail/delete) — admin-ui2 flagged ambiguities: full-object scenario PUT, `details[]` dotted field names, unknown-id report DELETE (204 expected), `#templates` count.
+3. "Necessary contracts" requested by user: add machine-readable `contracts/openapi.yaml` (public + admin routes) and keep `contracts/game-api.md` authoritative; tell frontend team to confirm `context_revised.md` §6.
+4. Start Cloudflare quick tunnel via `ops/tunnel-quick.sh` (authorized) with strong ADMIN_TOKEN and `CORS_ORIGINS` set if known; report the public URL; smoke-test through the tunnel (health, scenarios, one real session); keep it running in background; record URL + how to stop in this file.
+5. Update PRD (v0.3 changelog: built state, measured latencies/costs), README accuracy check, final full `npm test`, clean worktrees note, final summary to user before 16:52:52.
+
+## Measured numbers (for PRD/README)
+- Cost per encounter ≈ transcribe 2 clips (~$0.003) + luna calls (≈3–5k in / 2–3.5k out tokens ≈ <$0.003) ≈ **~1 ¢** (expert case: 13 AI calls, 5.3k in / 3.5k out).
+- Latency (real): extract 1–1.9 s, transcribe 1.1–1.8 s, claims 5.5–10.4 s, rules 8.6–11 s (before effort fix), total 10.8–14.7 s on 12–40 s clips.
+
+## Agent roster (all branches merged except as noted)
+ai-client, media, claims, scoring, game, content, admin-ui2, mock-docs, e2e, ops — all done and merged. Status files: `status/<agent>.md` (each has Goal/Done/Decisions/Requests/Next).
