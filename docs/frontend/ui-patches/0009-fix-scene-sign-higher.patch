@@ -1,0 +1,25 @@
+From c04414408f91afb2f97834b4bff043f406ecb549 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:04:54 +0530
+Subject: [PATCH 09/19] fix(scene): sign higher
+
+---
+ client/src/game/scenes/NightclubScene.tsx | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/client/src/game/scenes/NightclubScene.tsx b/client/src/game/scenes/NightclubScene.tsx
+index d4bb622..f63ba6c 100644
+--- a/client/src/game/scenes/NightclubScene.tsx
++++ b/client/src/game/scenes/NightclubScene.tsx
+@@ -554,7 +554,7 @@ function SceneContent(props: NightclubSceneProps) {
+       </mesh>
+ 
+       {/* Neon Sign */}
+-      <mesh position={[0, 6.45, -3.95]}>
++      <mesh position={[0, 7.0, -3.95]}>
+         <planeGeometry args={[4.6, 1.15]} />
+         <meshBasicMaterial map={neonTexture} transparent />
+       </mesh>
+-- 
+2.43.0
+

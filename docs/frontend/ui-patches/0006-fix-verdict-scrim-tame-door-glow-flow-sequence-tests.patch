@@ -1,0 +1,229 @@
+From 70f13a11c8c1724d7b5ac4324c110fa6f7a5eddc Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:00:47 +0530
+Subject: [PATCH 06/19] fix(verdict): scrim + tame door glow, flow sequence
+ tests
+
+---
+ client/src/game/scenes/NightclubScene.tsx | 10 ++--
+ client/src/pages/Encounter.tsx            |  4 +-
+ client/src/pages/Verdict.tsx              | 16 ++---
+ client/src/styles/index.css               |  4 ++
+ client/src/voice/flow.sequence.test.ts    | 73 +++++++++++++++++++++++
+ 5 files changed, 93 insertions(+), 14 deletions(-)
+ create mode 100644 client/src/voice/flow.sequence.test.ts
+
+diff --git a/client/src/game/scenes/NightclubScene.tsx b/client/src/game/scenes/NightclubScene.tsx
+index 0c6ab89..87e9c80 100644
+--- a/client/src/game/scenes/NightclubScene.tsx
++++ b/client/src/game/scenes/NightclubScene.tsx
+@@ -4,7 +4,7 @@ import * as THREE from 'three';
+ import { tavernAudio } from '../../audio/tavernAudio';
+ import { safeRequestPointerLock } from '../../lib/webgl';
+ 
+-const _TMP_ADMIT = new THREE.Vector3(0, 1.68, -5.2);
++const _TMP_ADMIT = new THREE.Vector3(0, 1.68, 1.6);
+ const _TMP_REJECT = new THREE.Vector3(0, 1.65, 5.8);
+ const _TMP_FOCUS = new THREE.Vector3(0, 1.68, 0.35);
+ 
+@@ -296,7 +296,7 @@ function ClubDoors({ open }: { open: boolean }) {
+       );
+     }
+     if (warmLightRef.current) {
+-      const targetIntensity = open ? 18 : 6.5;
++      const targetIntensity = open ? 8 : 6.5; // was 18: blew the whole viewport out to pale yellow
+       warmLightRef.current.intensity = THREE.MathUtils.lerp(
+         warmLightRef.current.intensity,
+         targetIntensity,
+@@ -311,9 +311,9 @@ function ClubDoors({ open }: { open: boolean }) {
+       <mesh position={[0, 1.85, -1.6]}>
+         <planeGeometry args={[5.5, 4.2]} />
+         <meshStandardMaterial
+-          color="#FFB65C"
+-          emissive="#FF8C32"
+-          emissiveIntensity={open ? 2.4 : 1.0}
++          color="#C9782A"
++          emissive="#D9741C"
++          emissiveIntensity={open ? 1.15 : 1.0}
+         />
+       </mesh>
+       <pointLight
+diff --git a/client/src/pages/Encounter.tsx b/client/src/pages/Encounter.tsx
+index 3c2292e..c6e56a8 100644
+--- a/client/src/pages/Encounter.tsx
++++ b/client/src/pages/Encounter.tsx
+@@ -108,7 +108,7 @@ export function Encounter({
+     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6">
+       {/* Top minimal HUD */}
+       <div className="flex items-start justify-between gap-4">
+-        <div className="space-y-1">
++        <div className="relative space-y-1">
+           <p className="font-mono text-[10px] tracking-[0.3em] uppercase text-[#BB2649]">
+             {scenario.name}
+           </p>
+@@ -123,7 +123,7 @@ export function Encounter({
+             </p>
+           )}
+           {onSkipSpeech && /talking|reacting/.test(convLabel || '') && phase !== 'encounter_approach' && (
+-            <button type="button" onClick={onSkipSpeech} className="pointer-events-auto min-h-[44px] min-w-[44px] px-3 font-mono text-[10px] tracking-[0.2em] uppercase text-[#F5F0E8]/80 underline underline-offset-4 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#E7C882]">
++            <button type="button" onClick={onSkipSpeech} className="pointer-events-auto absolute left-0 top-full mt-1 min-h-[44px] min-w-[44px] px-1 font-mono text-[10px] tracking-[0.2em] uppercase text-[#F5F0E8]/80 underline underline-offset-4 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#E7C882]">
+               Skip ahead
+             </button>
+           )}
+diff --git a/client/src/pages/Verdict.tsx b/client/src/pages/Verdict.tsx
+index fefd8d1..09080dc 100644
+--- a/client/src/pages/Verdict.tsx
++++ b/client/src/pages/Verdict.tsx
+@@ -40,9 +40,11 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+   return (
+     <div
+       ref={ref}
+-      className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-end p-6 pb-10"
++      className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-end p-4 sm:p-6 pb-6 sm:pb-10 overflow-y-auto"
+     >
+-      <div className="pointer-events-auto w-full max-w-2xl space-y-5">
++      {/* Dark scrim: guarantees AA text contrast whatever the 3D scene (or glow) is doing behind. */}
++      <div className="verdict-scrim pointer-events-none fixed inset-0 -z-0" aria-hidden="true" />
++      <div className="pointer-events-auto relative z-10 w-full max-w-2xl space-y-4 sm:space-y-5 my-auto pt-8">
+         <div className="verdict-stagger text-center">
+           <p
+             className={`font-mono text-[11px] tracking-[0.38em] uppercase mb-2 ${
+@@ -54,7 +56,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+           <h2
+             className={`font-display text-5xl sm:text-6xl tracking-[0.16em] uppercase ${
+               granted
+-                ? 'text-[#F5F0E8] drop-shadow-[0_0_24px_rgba(255,180,90,0.45)]'
++                ? 'text-[#F5F0E8] drop-shadow-[0_0_10px_rgba(231,200,130,0.35)]'
+                 : 'text-[#F5F0E8] neon-crimson'
+             }`}
+           >
+@@ -63,7 +65,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+         </div>
+ 
+         {(verdict.score !== undefined || verdict.required !== undefined) && (
+-          <div className="verdict-stagger flex justify-center bg-[#0A090B]/88 backdrop-blur-md border border-[#F5F0E8]/12 px-6 py-4">
++          <div className="verdict-stagger flex justify-center bg-[#0A090B]/94 border border-[#F5F0E8]/12 px-6 py-4">
+             <ScoreRing score={verdict.score} required={verdict.required} granted={granted} />
+           </div>
+         )}
+@@ -78,7 +80,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+         </div>
+ 
+         {highlights.length > 0 && (
+-          <div className="verdict-stagger bg-[#0A090B]/88 backdrop-blur-md border border-[#F5F0E8]/12 px-6 py-4 space-y-2">
++          <div className="verdict-stagger bg-[#0A090B]/94 border border-[#F5F0E8]/12 px-6 py-4 space-y-2">
+             <p className="font-mono text-[10px] tracking-[0.26em] uppercase text-[#858087]">
+               Door Notes
+             </p>
+@@ -111,7 +113,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+               tavernAudio.playUIClick();
+               onLeave();
+             }}
+-            className="px-6 py-3 font-mono text-[11px] tracking-[0.22em] uppercase text-[#858087] hover:text-[#F5F0E8] bg-[#0A090B]/60 border border-[#F5F0E8]/15 transition-colors"
++            className="px-6 py-3 font-mono text-[11px] tracking-[0.22em] uppercase text-[#F5F0E8]/85 hover:text-white bg-[#0A090B]/90 border border-[#F5F0E8]/30 min-h-[44px] transition-colors"
+           >
+             Main Menu
+           </button>
+@@ -121,7 +123,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+               tavernAudio.playUIClick();
+               onPlayAgain();
+             }}
+-            className={`px-8 py-3.5 font-mono text-xs tracking-[0.24em] uppercase transition-colors border ${
++            className={`px-8 py-3.5 min-h-[44px] font-mono text-xs tracking-[0.24em] uppercase transition-colors border ${
+               granted
+                 ? 'bg-[#D8B36A] text-[#0A090B] border-[#D8B36A] hover:bg-[#e5c583]'
+                 : 'bg-[#BB2649] text-[#F5F0E8] border-[#BB2649] hover:bg-[#d12d53]'
+diff --git a/client/src/styles/index.css b/client/src/styles/index.css
+index 28dcd2b..6b5486d 100644
+--- a/client/src/styles/index.css
++++ b/client/src/styles/index.css
+@@ -80,3 +80,7 @@ body,
+ 
+ /* Mic bars: transform/opacity only (compositor-friendly), no layout per frame. */
+ .mic-bar { transform: scaleY(0.12); opacity: 0.45; will-change: transform; transition: transform 80ms ease-out, opacity 120ms linear; }
++
++/* Verdict scrim: dark gradient behind the finale text (WCAG AA over any scene state). */
++.verdict-scrim { background: linear-gradient(to top, rgba(10,9,11,0.96) 0%, rgba(10,9,11,0.9) 45%, rgba(10,9,11,0.62) 80%, rgba(10,9,11,0.45) 100%); animation: scrim-in 450ms ease-out both; }
++@keyframes scrim-in { from { opacity: 0; } to { opacity: 1; } }
+diff --git a/client/src/voice/flow.sequence.test.ts b/client/src/voice/flow.sequence.test.ts
+new file mode 100644
+index 0000000..c400168
+--- /dev/null
++++ b/client/src/voice/flow.sequence.test.ts
+@@ -0,0 +1,73 @@
++// Deterministic sequence tests for the turn-based conversation phase machine.
++// Run: node --experimental-strip-types --test src/voice/flow.sequence.test.ts
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import { test } from 'node:test';
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import assert from 'node:assert/strict';
++import { createFlow, CONV_STATE_LABELS, fillerLines, type ConvEvent } from './conversation.ts';
++
++function run(events: ConvEvent[], start: Parameters<typeof createFlow>[0] = 'idle') {
++  const f = createFlow(start);
++  const trail = [f.state];
++  for (const e of events) trail.push(f.dispatch(e));
++  return trail;
++}
++
++test('happy path: greeting asked → mic opens only after speech → topic → reaction → pitch → judging → verdict', () => {
++  const t = run(['START', 'SESSION_READY', 'SPEECH_DONE', 'CLIP_READY', 'TOPIC_OK', 'SPEECH_DONE', 'CLIP_READY', 'SUBMITTED', 'RESULT_READY', 'SPEECH_DONE']);
++  assert.deepEqual(t, ['idle', 'starting', 'greeting', 'listen_topic', 'topic_upload', 'bouncer_reply', 'listen_larp', 'submitting', 'judging', 'verdict', 'done']);
++});
++
++test('mic (listen_*) states are only reachable through a finished bouncer line', () => {
++  // SPEECH_DONE is the only edge into listen_topic / listen_larp from a speaking state.
++  const f = createFlow('greeting');
++  assert.equal(f.dispatch('CLIP_READY'), 'greeting', 'cannot upload a clip while the bouncer is talking');
++  assert.equal(f.dispatch('SPEECH_DONE'), 'listen_topic');
++  const g = createFlow('bouncer_reply');
++  assert.equal(g.dispatch('CLIP_READY'), 'bouncer_reply');
++  assert.equal(g.dispatch('SPEECH_DONE'), 'listen_larp');
++});
++
++test('no_speech retry (server 422): topic_upload → greeting (re-ask spoken) → listen_topic again', () => {
++  const t = run(['START', 'SESSION_READY', 'SPEECH_DONE', 'CLIP_READY', 'NO_SPEECH', 'SPEECH_DONE', 'CLIP_READY', 'TOPIC_OK']);
++  assert.equal(t[5], 'greeting');
++  assert.equal(t[6], 'listen_topic');
++  assert.equal(t[8], 'bouncer_reply');
++});
++
++test('local VAD no_speech while listening also re-asks via the greeting state', () => {
++  const f = createFlow('listen_topic');
++  assert.equal(f.dispatch('NO_SPEECH'), 'greeting');
++});
++
++test('errors are reachable from every active state and recoverable', () => {
++  for (const s of ['starting', 'greeting', 'listen_topic', 'topic_upload', 'bouncer_reply', 'listen_larp', 'submitting', 'judging'] as const) {
++    const f = createFlow(s);
++    assert.equal(f.dispatch('ERROR'), 'error', s);
++    assert.equal(f.dispatch('RETRY'), 'idle');
++  }
++});
++
++test('cancel (leave) always returns to idle', () => {
++  for (const s of Object.keys(CONV_STATE_LABELS) as Array<keyof typeof CONV_STATE_LABELS>) {
++    assert.equal(createFlow(s).dispatch('CANCEL'), 'idle', s);
++  }
++});
++
++test('verdict can arrive while submitting or judging; a stale RESULT_READY elsewhere is ignored', () => {
++  assert.equal(createFlow('submitting').dispatch('RESULT_READY'), 'verdict');
++  assert.equal(createFlow('judging').dispatch('RESULT_READY'), 'verdict');
++  assert.equal(createFlow('listen_topic').dispatch('RESULT_READY'), 'listen_topic');
++});
++
++test('every state has a human label with no robotic phrasing placeholders', () => {
++  for (const [k, v] of Object.entries(CONV_STATE_LABELS)) {
++    assert.ok(v.length > 2, k);
++    assert.ok(!/\b(processing|initiali[sz]ing|please wait)\b/i.test(v), `${k}: ${v}`);
++  }
++});
++
++test('judging fillers: narration lines are never spoken; thinking is a separate spoken field', () => {
++  const lines = fillerLines({ script: { judging_lines: ['The bouncer snaps her fingers.', '  ', 'A glitter ball turns.'], thinking: 'Hmm, let me think.' } });
++  assert.deepEqual(lines, ['The bouncer snaps her fingers.', 'A glitter ball turns.', 'Hmm, let me think.']);
++});
+-- 
+2.43.0
+

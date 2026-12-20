@@ -1,0 +1,36 @@
+From 5da81e314b4d18a44601eb2935b38d76bd09230e Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:26:49 +0530
+Subject: [PATCH 15/19] =?UTF-8?q?fix(voice):=2012s=20realtime=20connect=20?=
+ =?UTF-8?q?watchdog=20->=20pipeline=20fallback=20(no=20stuck=20'Starting?=
+ =?UTF-8?q?=E2=80=A6')?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ client/src/hooks/useUnifiedVoice.ts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/client/src/hooks/useUnifiedVoice.ts b/client/src/hooks/useUnifiedVoice.ts
+index b6c6e60..2da9214 100644
+--- a/client/src/hooks/useUnifiedVoice.ts
++++ b/client/src/hooks/useUnifiedVoice.ts
+@@ -108,6 +108,14 @@ export function useUnifiedVoice(opts: UseUnifiedVoiceOptions) {
+     onConnected,
+   });
+ 
++  // Watchdog: a realtime peer that never connects (blocked UDP, spend limit, hung SDP exchange) must not
++  // leave the player staring at "Starting…" — fall back to the clip pipeline after 12 s.
++  useEffect(() => {
++    if (!realtimeActive || mode === 'pipeline' || realtime.connected) return;
++    const t = window.setTimeout(() => { onPreConnectFailure('connect_timeout'); }, 12_000);
++    return () => window.clearTimeout(t);
++  }, [realtimeActive, mode, realtime.connected, onPreConnectFailure]);
++
+   const selected = mode === 'pipeline' ? pipeline : realtime;
+ 
+   // Final word on window.__latency (both sub-hooks also write it): shape stays
+-- 
+2.43.0
+

@@ -1,0 +1,26 @@
+From c1cdc8c5aeb48e7615e8732af89b1a6916419600 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:00:59 +0530
+Subject: [PATCH 07/19] fix(scene): lift neon sign above landing hero (no
+ overlap with title)
+
+---
+ client/src/game/scenes/NightclubScene.tsx | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/client/src/game/scenes/NightclubScene.tsx b/client/src/game/scenes/NightclubScene.tsx
+index 87e9c80..f2bc2c0 100644
+--- a/client/src/game/scenes/NightclubScene.tsx
++++ b/client/src/game/scenes/NightclubScene.tsx
+@@ -554,7 +554,7 @@ function SceneContent(props: NightclubSceneProps) {
+       </mesh>
+ 
+       {/* Neon Sign */}
+-      <mesh position={[0, 4.85, -3.95]}>
++      <mesh position={[0, 6.45, -3.95]}>
+         <planeGeometry args={[4.6, 1.15]} />
+         <meshBasicMaterial map={neonTexture} transparent />
+       </mesh>
+-- 
+2.43.0
+

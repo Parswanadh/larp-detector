@@ -1,0 +1,29 @@
+From c728484e425f6a2e6239572c02b9ce34ce25a08f Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:29:04 +0530
+Subject: [PATCH 16/19] fix(voice): watchdog typing
+
+---
+ client/src/hooks/useUnifiedVoice.ts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/client/src/hooks/useUnifiedVoice.ts b/client/src/hooks/useUnifiedVoice.ts
+index 2da9214..bea0640 100644
+--- a/client/src/hooks/useUnifiedVoice.ts
++++ b/client/src/hooks/useUnifiedVoice.ts
+@@ -111,10 +111,10 @@ export function useUnifiedVoice(opts: UseUnifiedVoiceOptions) {
+   // Watchdog: a realtime peer that never connects (blocked UDP, spend limit, hung SDP exchange) must not
+   // leave the player staring at "Starting…" — fall back to the clip pipeline after 12 s.
+   useEffect(() => {
+-    if (!realtimeActive || mode === 'pipeline' || realtime.connected) return;
++    if (!realtimeActive || realtime.connected) return;
+     const t = window.setTimeout(() => { onPreConnectFailure('connect_timeout'); }, 12_000);
+     return () => window.clearTimeout(t);
+-  }, [realtimeActive, mode, realtime.connected, onPreConnectFailure]);
++  }, [realtimeActive, realtime.connected, onPreConnectFailure]);
+ 
+   const selected = mode === 'pipeline' ? pipeline : realtime;
+ 
+-- 
+2.43.0
+

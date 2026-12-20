@@ -1,0 +1,1332 @@
+From c3f5663a08ebf44c4f56520919b15a1bce201db4 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 17:48:48 +0530
+Subject: [PATCH 01/19] feat(voice): realtime bouncer hook with pipeline
+ fallback
+
+Pure realtime module (mode selection, GA event builders, reducer, mint
+validation) + unit tests; useRealtimeVoice (WebRTC SDP via server-minted
+ephemeral, oai-events channel, captions, set_topic JSON post, quiet-then-
+record pitch, voice_cue verdict announcement, latency marks); unified
+wrapper trying realtime first with automatic pipeline fallback
+(?voice=pipeline|realtime override); App hook-up only.
+---
+ client/src/App.tsx                   |   7 +-
+ client/src/api/realtime.ts           |  97 +++++
+ client/src/hooks/useGameSession.ts   |  12 +
+ client/src/hooks/useRealtimeVoice.ts | 570 +++++++++++++++++++++++++++
+ client/src/hooks/useUnifiedVoice.ts  | 135 +++++++
+ client/src/types/game.ts             |   2 +
+ client/src/voice/realtime.test.ts    | 125 ++++++
+ client/src/voice/realtime.ts         | 262 ++++++++++++
+ 8 files changed, 1207 insertions(+), 3 deletions(-)
+ create mode 100644 client/src/api/realtime.ts
+ create mode 100644 client/src/hooks/useRealtimeVoice.ts
+ create mode 100644 client/src/hooks/useUnifiedVoice.ts
+ create mode 100644 client/src/voice/realtime.test.ts
+ create mode 100644 client/src/voice/realtime.ts
+
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index db4f1d7..edf5401 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -3,7 +3,7 @@ import { NightclubScene } from './game/scenes/NightclubScene';
+ import { useGameSession } from './hooks/useGameSession';
+ import { useMicrophone } from './hooks/useMicrophone';
+ import { useAudioRecorder } from './hooks/useAudioRecorder';
+-import { useConversationalVoice } from './hooks/useConversationalVoice';
++import { useUnifiedVoice } from './hooks/useUnifiedVoice';
+ import { requestMediaStream } from './audio/microphone';
+ import { Landing } from './pages/Landing';
+ import { Briefing } from './pages/Briefing';
+@@ -66,7 +66,7 @@ export function App() {
+     game.phase === 'judgment' ||
+     game.phase === 'verdict';
+ 
+-  const conv = useConversationalVoice({
++  const conv = useUnifiedVoice({
+     active: convActive,
+     sessionId: game.sessionId,
+     scenario: game.scenario,
+@@ -74,6 +74,7 @@ export function App() {
+     audioStream: mic.streamRef.current,
+     getVideoStream,
+     onTopicClip: (blob, o) => game.submitTopicClip(blob, o),
++    onTopicApplied: game.applyTopicJson,
+     onLarpClip: (blob, o) => game.submitLarpClip(blob, o),
+     verdict: game.verdict,
+     fast: FAST_MODE,
+@@ -271,7 +272,7 @@ export function App() {
+ 
+       {DEBUG_MODE && (
+         <div className="fixed bottom-3 left-3 z-50 max-w-[320px] bg-[#0A090B]/92 border border-[#F5F0E8]/20 px-3 py-2 font-mono text-[10px] leading-relaxed text-[#F5F0E8]/90" aria-label="Latency debug">
+-          <p className="text-[#E7C882] tracking-[0.2em] uppercase mb-1">Latency (?debug=1) · {conv.state}</p>
++          <p className="text-[#E7C882] tracking-[0.2em] uppercase mb-1">Latency (?debug=1) · {conv.state} · <span className="text-[#F5F0E8]">{conv.mode === 'realtime' ? 'Realtime' : 'Pipeline'}</span>{conv.fallbackReason ? ` · fallback: ${conv.fallbackReason.slice(0, 40)}` : ''}</p>
+           {Object.entries(conv.latency.steps).map(([k, v]) => <p key={k}>{k}: {v} ms</p>)}
+           {Object.entries(conv.latency.ttsMs).map(([k, v]) => <p key={k}>TTS {k}: {v} ms</p>)}
+           {Object.entries(conv.latency.serverTiming).map(([ep, t]) => (
+diff --git a/client/src/api/realtime.ts b/client/src/api/realtime.ts
+new file mode 100644
+index 0000000..d6f46b7
+--- /dev/null
++++ b/client/src/api/realtime.ts
+@@ -0,0 +1,97 @@
++import { API_BASE_URL, apiRequest, GameApiError, type ApiMeta } from './client';
++import type { TopicResponse } from '../types/game';
++import { isRealtimeUnavailable, parseVoiceMode } from '../voice/realtime';
++
++export { parseVoiceMode };
++
++export interface RealtimeMintResponse {
++  client_secret: { value: string; expires_at: number };
++  model?: string;
++  session_hints?: {
++    turn_detection?: { type?: string; eagerness?: string; create_response?: boolean; interrupt_response?: boolean };
++    voice?: string;
++    tools?: unknown[];
++  };
++  webrtc_url?: string;
++}
++
++export class RealtimeUnavailableError extends GameApiError {
++  constructor(status = 503, code = 'realtime_unavailable', message = 'Realtime voice is unavailable.') {
++    super(status, code, message);
++    this.name = 'RealtimeUnavailableError';
++  }
++}
++
++function timeoutSignal(ms: number): { signal: AbortSignal; cancel: () => void } {
++  const ctrl = new AbortController();
++  const t = window.setTimeout(() => ctrl.abort(new DOMException('timeout', 'AbortError')), ms);
++  return { signal: ctrl.signal, cancel: () => window.clearTimeout(t) };
++}
++
++/**
++ * POST /api/sessions/:id/realtime — mints an OpenAI Realtime ephemeral secret.
++ * Hard 3 s budget (contracts/realtime-api.md): timeout, network failure, a
++ * malformed body, or 503 realtime_unavailable all throw RealtimeUnavailableError
++ * so the caller can fall back to the clip pipeline. The ephemeral value is
++ * returned to the caller only for the SDP POST; it is never logged here.
++ */
++export async function mintRealtimeSession(
++  sessionId: string,
++  opts: { timeoutMs?: number; signal?: AbortSignal; onMeta?: (m: ApiMeta) => void } = {}
++): Promise<RealtimeMintResponse> {
++  const { signal, cancel } = timeoutSignal(opts.timeoutMs ?? 3000);
++  try {
++    const combined = opts.signal
++      ? (() => { const c = new AbortController(); const f = () => c.abort(opts.signal?.reason); if (opts.signal.aborted) c.abort(opts.signal.reason); else opts.signal.addEventListener('abort', f, { once: true }); signal.addEventListener('abort', () => c.abort(signal.reason), { once: true }); return c.signal; })()
++      : signal;
++    const res = await apiRequest<RealtimeMintResponse>(
++      `/api/sessions/${encodeURIComponent(sessionId)}/realtime`,
++      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}), signal: combined, onMeta: opts.onMeta }
++    );
++    return res;
++  } catch (err) {
++    if (err instanceof GameApiError && isRealtimeUnavailable(err.status, err.code)) {
++      throw new RealtimeUnavailableError(err.status, err.code, err.message);
++    }
++    if (err instanceof DOMException && err.name === 'AbortError') {
++      // Caller aborts propagate as-is; our own 3 s timeout becomes unavailable.
++      if (opts.signal?.aborted) throw err;
++      throw new RealtimeUnavailableError(503, 'realtime_unavailable', 'Realtime mint timed out.');
++    }
++    throw new RealtimeUnavailableError(503, 'realtime_unavailable', 'Realtime unavailable.');
++  } finally {
++    cancel();
++  }
++}
++
++/**
++ * POST /api/sessions/:id/topic with a JSON body {topic, source:"realtime"}.
++ * No STT/ffmpeg/model call server-side — effectively instant. Same stored
++ * topic/bouncer_line as the audio path.
++ */
++export async function postTopicJson(
++  sessionId: string,
++  topic: string,
++  opts: { timeoutMs?: number; signal?: AbortSignal; onMeta?: (m: ApiMeta) => void } = {}
++): Promise<TopicResponse> {
++  const { signal, cancel } = timeoutSignal(opts.timeoutMs ?? 3000);
++  try {
++    const combined = opts.signal
++      ? (() => { const c = new AbortController(); const f = () => c.abort(opts.signal?.reason); if (opts.signal.aborted) c.abort(opts.signal.reason); else opts.signal.addEventListener('abort', f, { once: true }); signal.addEventListener('abort', () => c.abort(signal.reason), { once: true }); return c.signal; })()
++      : signal;
++    return await apiRequest<TopicResponse>(
++      `/api/sessions/${encodeURIComponent(sessionId)}/topic`,
++      {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({ topic, source: 'realtime' }),
++        signal: combined,
++        onMeta: opts.onMeta,
++      }
++    );
++  } finally {
++    cancel();
++  }
++}
++
++export { API_BASE_URL };
+diff --git a/client/src/hooks/useGameSession.ts b/client/src/hooks/useGameSession.ts
+index ee92dcd..b671b77 100644
+--- a/client/src/hooks/useGameSession.ts
++++ b/client/src/hooks/useGameSession.ts
+@@ -209,6 +209,17 @@ export function useGameSession() {
+     [clearError]
+   );
+ 
++  /**
++   * Applies a JSON-path topic result (POST /topic {source:"realtime"}): same
++   * stored topic/bouncer_line and phase move as submitTopicClip, without a clip.
++   * The caller (realtime hook via App) has already consumed the API response.
++   */
++  const applyTopicJson = useCallback((res: TopicResponse) => {
++    setTopic(res.topic);
++    setBouncerLine(res.bouncer_line);
++    setPhase('encounter_larp');
++  }, []);
++
+   const runPolling = useCallback(
+     async (id: string) => {
+       pollAbortRef.current?.abort();
+@@ -334,6 +345,7 @@ export function useGameSession() {
+     enterClubEncounter,
+     beginTopicInteraction,
+     submitTopicClip,
++    applyTopicJson,
+     submitLarpClip,
+     retryPolling,
+     replay: () => discardAndReset('briefing'),
+diff --git a/client/src/hooks/useRealtimeVoice.ts b/client/src/hooks/useRealtimeVoice.ts
+new file mode 100644
+index 0000000..05488ef
+--- /dev/null
++++ b/client/src/hooks/useRealtimeVoice.ts
+@@ -0,0 +1,570 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { recordVideoClip, type RecordingHandle } from '../audio/recorder';
++import { discardSession } from '../api/sessions';
++import { mintRealtimeSession, postTopicJson } from '../api/realtime';
++import type { ApiMeta } from '../api/client';
++import type { ResultDone, Scenario, TopicResponse } from '../types/game';
++import {
++  CONV_STATE_LABELS, createVad, VAD_PRESETS, rmsOfBytes,
++  type ConvState,
++} from '../voice/conversation';
++import {
++  RT_STATE_LABELS, buildFunctionCallOutput, buildResponseCreate, buildSessionUpdate,
++  buildVerdictCueEvents, initialRtState, markNow, parseVoiceMode, reduceRealtimeEvent, stepFrom,
++  validateMintResponse, type LatencyMarks, type MintedSession, type RtPhase, type RtState,
++} from '../voice/realtime';
++
++export interface RealtimeLatency extends LatencyMarks {
++  ttsMs: Record<string, number>;
++  serverTiming: Record<string, Record<string, number>>;
++}
++
++export interface UseRealtimeVoiceOptions {
++  active: boolean;
++  sessionId: string | null;
++  scenario: Scenario | null;
++  /** Mic stream from useMicrophone (already permissioned in Preparation). */
++  audioStream: MediaStream | null;
++  /** Camera+mic stream for the pitch clip (falls back to audioStream). */
++  getVideoStream: () => Promise<MediaStream | null>;
++  /** JSON topic post (no STT). Defaults to api/realtime postTopicJson. */
++  onTopicJson?: (topic: string, opts: { onMeta: (m: ApiMeta) => void }) => Promise<TopicResponse | null>;
++  onLarpClip: (blob: Blob, opts: { onMeta: (m: ApiMeta) => void }) => Promise<boolean>;
++  verdict: ResultDone | null;
++  fast?: boolean;
++  /** Wrapper gate: false = pipeline mode selected, do not attempt realtime. */
++  enabled?: boolean;
++  /** Pre-connection failure (mint/timeout/WebRTC). Return true = handled (wrapper switched to pipeline); false/undefined = this hook surfaces the error. */
++  onPreConnectFailure?: (reason: string) => boolean | void;
++  onConnected?: () => void;
++}
++
++const RT_TO_CONV: Record<RtPhase, ConvState> = {
++  idle: 'idle', connecting: 'starting', greeting: 'greeting', chat: 'listen_topic',
++  topic_posting: 'topic_upload', pitch_invite: 'bouncer_reply', pitch_recording: 'listen_larp',
++  judging: 'judging', verdict: 'verdict', done: 'done', error: 'error',
++};
++
++function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
++  return Promise.race([
++    p,
++    new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error(label)), ms)),
++  ]);
++}
++
++export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
++  const [rtPhase, setRtPhase] = useState<RtPhase>('idle');
++  const [caption, setCaption] = useState('');
++  const [playerCaption, setPlayerCaption] = useState('');
++  const [level, setLevel] = useState(0);
++  const [isRecording, setIsRecording] = useState(false);
++  const [recordingKind, setRecordingKind] = useState<'topic' | 'larp' | null>(null);
++  const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
++  const [errorText, setErrorText] = useState<string | null>(null);
++  const [elapsedSeconds, setElapsedSeconds] = useState(0);
++  const [connected, setConnected] = useState(false);
++  const [latency, setLatency] = useState<RealtimeLatency>({ marks: {}, steps: {}, ttsMs: {}, serverTiming: {} });
++
++  const optsRef = useRef(opts); optsRef.current = opts;
++  const runIdRef = useRef(0);
++  const startedForRef = useRef<string | null>(null);
++  const runningRef = useRef(false);
++  const rtStateRef = useRef<RtState>(initialRtState());
++  const pcRef = useRef<RTCPeerConnection | null>(null);
++  const dcRef = useRef<RTCDataChannel | null>(null);
++  const audioElRef = useRef<HTMLAudioElement | null>(null);
++  const audioCtxRef = useRef<AudioContext | null>(null);
++  const micAnalyserRef = useRef<AnalyserNode | null>(null);
++  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
++  const remoteAnalyserRef = useRef<AnalyserNode | null>(null);
++  const remoteSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
++  const ownedStreamRef = useRef<MediaStream | null>(null);
++  const recordStreamRef = useRef<MediaStream | null>(null);
++  const recorderRef = useRef<RecordingHandle | null>(null);
++  const manualStopRef = useRef<(() => void) | null>(null);
++  const levelTimerRef = useRef<number | null>(null);
++  const mintedRef = useRef<MintedSession | null>(null);
++  const greetedRef = useRef(false);
++  const connectedRef = useRef(false);
++  const topicPostedRef = useRef(false);
++  const pitchStartedRef = useRef(false);
++  const pitchSubmittedRef = useRef(false);
++  const cueSentRef = useRef(false);
++  const firstAudioRef = useRef(false);
++  const reactionAudioRef = useRef(false);
++  const verdictAudioRef = useRef(false);
++  const playerHeardRef = useRef(false);
++  const recordTimingRef = useRef<(endpoint: string, meta: ApiMeta) => void>(() => {});
++
++  const recordTiming = useCallback((endpoint: string, meta: ApiMeta) => {
++    if (!meta?.serverTiming || !Object.keys(meta.serverTiming).length) return;
++    setLatency((p) => ({ ...p, serverTiming: { ...p.serverTiming, [endpoint]: meta.serverTiming } }));
++  }, []);
++  recordTimingRef.current = recordTiming;
++
++  useEffect(() => {
++    (window as unknown as { __latency?: unknown }).__latency = latency;
++  }, [latency]);
++
++  const mark = useCallback((name: string) => setLatency((p) => ({ ...markNow(p, name), ttsMs: p.ttsMs, serverTiming: p.serverTiming })), []);
++  const step = useCallback((name: string, fromMark: string) => setLatency((p) => ({ ...stepFrom(p, name, fromMark), ttsMs: p.ttsMs, serverTiming: p.serverTiming })), []);
++
++  const ensureContext = useCallback((): AudioContext | null => {
++    if (!audioCtxRef.current) {
++      const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
++      if (!AC) return null;
++      audioCtxRef.current = new AC();
++    }
++    if (audioCtxRef.current.state === 'suspended') void audioCtxRef.current.resume().catch(() => {});
++    return audioCtxRef.current;
++  }, []);
++
++  const setupMicAnalyser = useCallback((stream: MediaStream | null) => {
++    const ctx = ensureContext();
++    if (!ctx || !stream?.getAudioTracks?.().length) return false;
++    try {
++      try { micSourceRef.current?.disconnect(); } catch { /* ignore */ }
++      const source = ctx.createMediaStreamSource(stream);
++      const analyser = ctx.createAnalyser(); analyser.fftSize = 512;
++      source.connect(analyser);
++      micSourceRef.current = source; micAnalyserRef.current = analyser;
++      return true;
++    } catch { return false; }
++  }, [ensureContext]);
++
++  const setupRemoteAnalyser = useCallback((stream: MediaStream) => {
++    const ctx = ensureContext();
++    if (!ctx || !stream.getAudioTracks().length) return;
++    try {
++      try { remoteSourceRef.current?.disconnect(); } catch { /* ignore */ }
++      const source = ctx.createMediaStreamSource(stream);
++      const analyser = ctx.createAnalyser(); analyser.fftSize = 512;
++      source.connect(analyser); // analyser only — <audio autoplay> plays the sound
++      remoteSourceRef.current = source; remoteAnalyserRef.current = analyser;
++    } catch { /* level pulse is optional */ }
++  }, [ensureContext]);
++
++  const send = useCallback((obj: unknown) => {
++    const dc = dcRef.current;
++    if (dc?.readyState === 'open') { try { dc.send(JSON.stringify(obj)); return true; } catch { return false; } }
++    return false;
++  }, []);
++
++  const setPhase = useCallback((p: RtPhase) => {
++    rtStateRef.current = { ...rtStateRef.current, phase: p };
++    setRtPhase(p);
++  }, []);
++
++  const stopLevelTimer = useCallback(() => {
++    if (levelTimerRef.current !== null) { window.clearInterval(levelTimerRef.current); levelTimerRef.current = null; }
++  }, []);
++
++  const startLevelTimer = useCallback((alive: () => boolean) => {
++    stopLevelTimer();
++    levelTimerRef.current = window.setInterval(() => {
++      if (!alive()) return;
++      const recording = recorderRef.current !== null;
++      const analyser = recording ? micAnalyserRef.current : remoteAnalyserRef.current;
++      if (!analyser) return;
++      const buf = new Uint8Array(analyser.fftSize);
++      analyser.getByteTimeDomainData(buf);
++      const rms = rmsOfBytes(buf);
++      setLevel(Math.min(1, rms * 3));
++      if (!recording && rms > 0.02 && !firstAudioRef.current) {
++        firstAudioRef.current = true;
++        step('startToFirstBouncerAudioMs', 'startClick');
++        if (rtStateRef.current.topicToolDone && !reactionAudioRef.current) { reactionAudioRef.current = true; step('toolToFirstReactionAudioMs', 'toolReceived'); }
++        if (cueSentRef.current && !verdictAudioRef.current) { verdictAudioRef.current = true; step('larpEndToVerdictAudioMs', 'larpClipEnd'); }
++      }
++    }, 100);
++  }, [step, stopLevelTimer]);
++
++  const closeTransport = useCallback(() => {
++    stopLevelTimer();
++    try { dcRef.current?.close(); } catch { /* ignore */ }
++    dcRef.current = null;
++    try { pcRef.current?.close(); } catch { /* ignore */ }
++    pcRef.current = null;
++    try { if (audioElRef.current) { audioElRef.current.pause(); audioElRef.current.srcObject = null; } } catch { /* ignore */ }
++    try { micSourceRef.current?.disconnect(); } catch { /* ignore */ }
++    try { remoteSourceRef.current?.disconnect(); } catch { /* ignore */ }
++    micAnalyserRef.current = null; remoteAnalyserRef.current = null;
++    micSourceRef.current = null; remoteSourceRef.current = null;
++    if (ownedStreamRef.current) {
++      ownedStreamRef.current.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
++      ownedStreamRef.current = null;
++    }
++    recordStreamRef.current = null;
++    connectedRef.current = false;
++    setConnected(false);
++  }, [stopLevelTimer]);
++
++  const stopAll = useCallback(() => {
++    runIdRef.current += 1;
++    startedForRef.current = null;
++    runningRef.current = false;
++    greetedRef.current = false;
++    topicPostedRef.current = false;
++    pitchStartedRef.current = false;
++    pitchSubmittedRef.current = false;
++    cueSentRef.current = false;
++    try { recorderRef.current?.cancel(); } catch { /* ignore */ }
++    recorderRef.current = null; manualStopRef.current = null;
++    closeTransport();
++    setIsRecording(false); setRecordingKind(null); setPreviewStream(null);
++    setLevel(0); setElapsedSeconds(0);
++    rtStateRef.current = initialRtState();
++    setPhase('idle');
++  }, [closeTransport, setPhase]);
++
++  // Session DELETE on pagehide is owned by useGameSession (keepalive); here we
++  // only close the peer connection and remove our own media tracks — and only
++  // while realtime is actually running (never fight a pipeline fallback).
++  useEffect(() => {
++    const onPageHide = () => {
++      if (!runningRef.current) return;
++      const id = optsRef.current.sessionId;
++      closeTransport();
++      if (id) void discardSession(id, { keepalive: true }).catch(() => {});
++    };
++    window.addEventListener('pagehide', onPageHide);
++    return () => window.removeEventListener('pagehide', onPageHide);
++  }, [closeTransport]);
++
++  const handleSetTopic = useCallback(async (callId: string, topic: string, alive: () => boolean) => {
++    if (topicPostedRef.current) return;
++    step('topicSpokenToToolCallMs', 'topicSpoken');
++    mark('toolReceived');
++    const sessionId = optsRef.current.sessionId;
++    if (!topic || !sessionId) {
++      send(buildFunctionCallOutput(callId, { ok: false, error: 'no topic heard yet' }));
++      send(buildResponseCreate());
++      return;
++    }
++    topicPostedRef.current = true;
++    setPhase('topic_posting');
++    try {
++      const onTopicJson = optsRef.current.onTopicJson;
++      const res = onTopicJson
++        ? await onTopicJson(topic, { onMeta: (m) => recordTimingRef.current('topic-json', m) })
++        : await postTopicJson(sessionId, topic, { onMeta: (m) => recordTimingRef.current('topic-json', m) });
++      if (!alive()) return;
++      if (!res) throw new Error('topic_post_failed');
++      step('toolToTopicPostMs', 'toolReceived');
++      send(buildFunctionCallOutput(callId, { ok: true, topic: res.topic }));
++      send(buildResponseCreate());
++      setPhase('pitch_invite');
++    } catch {
++      if (!alive()) return;
++      topicPostedRef.current = false; // allow the model to call set_topic again
++      setErrorText('I could not log that topic — tell me again?');
++      send(buildFunctionCallOutput(callId, { ok: false, error: 'topic could not be saved yet' }));
++      send(buildResponseCreate());
++      setPhase('chat');
++    }
++  }, [mark, send, setPhase, step]);
++
++  const handleStartPitch = useCallback(async (callId: string, alive: () => boolean) => {
++    if (pitchStartedRef.current) return;
++    pitchStartedRef.current = true;
++    const o = optsRef.current;
++    // Quiet the model BEFORE recording (contract §4): no VAD-triggered replies
++    // to the pitch audio. An explicit response.create below still lets it invite.
++    send(buildSessionUpdate(mintedRef.current?.turnDetection, false));
++    send(buildFunctionCallOutput(callId, { ok: true }));
++    send(buildResponseCreate());
++    setPhase('pitch_recording');
++
++    let stream: MediaStream | null = null;
++    try {
++      stream = await withTimeout(Promise.resolve().then(() => o.getVideoStream()), 6000, 'video_stream_timeout').catch(() => null);
++    } catch { stream = null; }
++    if (!alive()) return;
++    stream = stream ?? recordStreamRef.current ?? o.audioStream;
++    if (!stream) {
++      setErrorText('I need microphone access for your pitch. Allow the mic and try again.');
++      setPhase('error');
++      send(buildSessionUpdate(mintedRef.current?.turnDetection, true));
++      return;
++    }
++    if (stream.getVideoTracks().length) setPreviewStream(stream);
++    setupMicAnalyser(stream);
++
++    const preset = o.fast ? { ...VAD_PRESETS.fastLarp, maxMs: 120000 } : { ...VAD_PRESETS.larp, maxMs: 120000 };
++    const vad = createVad(preset);
++    const handle = recordVideoClip(stream, { maxSeconds: 120, videoBitsPerSecond: 250_000, audioBitsPerSecond: 32_000 });
++    recorderRef.current = handle;
++    setIsRecording(true); setRecordingKind('larp');
++    const startedAt = performance.now();
++    let reason = 'manual';
++    setupMicAnalyser(recordStreamRef.current ?? o.audioStream ?? stream);
++    const vadTimer = window.setInterval(() => {
++      if (!alive()) return;
++      setElapsedSeconds(Math.floor((performance.now() - startedAt) / 1000));
++      const analyser = micAnalyserRef.current;
++      if (!analyser) return;
++      const buf = new Uint8Array(analyser.fftSize);
++      analyser.getByteTimeDomainData(buf);
++      const snap = vad.push(rmsOfBytes(buf), performance.now());
++      if (snap.phase === 'ended') { reason = 'silence'; handle.stop(); }
++      else if (snap.phase === 'max') { reason = 'max'; handle.stop(); }
++    }, 100);
++    manualStopRef.current = () => { reason = 'manual'; handle.stop(); };
++    let blob: Blob;
++    try {
++      blob = await handle.promise;
++    } catch {
++      window.clearInterval(vadTimer);
++      recorderRef.current = null; manualStopRef.current = null;
++      setIsRecording(false); setRecordingKind(null); setElapsedSeconds(0);
++      if (!alive()) return;
++      setErrorText('That recording came out empty — try your pitch again.');
++      setPhase('error');
++      return;
++    }
++    window.clearInterval(vadTimer);
++    recorderRef.current = null; manualStopRef.current = null;
++    setIsRecording(false); setRecordingKind(null); setElapsedSeconds(0); setLevel(0);
++    void reason;
++    if (!alive()) return;
++    if (!blob.size) {
++      setErrorText('That recording came out empty — try your pitch again.');
++      setPhase('error');
++      return;
++    }
++    mark('larpClipEnd');
++    setPhase('judging');
++    const submitted = await o.onLarpClip(blob, { onMeta: (m) => recordTimingRef.current('submit', m) });
++    if (!alive()) return;
++    if (!submitted) { setPhase('error'); return; }
++    pitchSubmittedRef.current = true;
++    // verdict arrives via opts.verdict effect (game polling owns /result)
++  }, [mark, send, setPhase, setupMicAnalyser]);
++
++  const onServerEvent = useCallback((ev: any, alive: () => boolean) => {
++    if (ev?.type === 'response.done' && !cueSentRef.current && !pitchStartedRef.current) setPhase('chat');
++    const { state, actions } = reduceRealtimeEvent(rtStateRef.current, ev);
++    rtStateRef.current = state;
++    for (const a of actions) {
++      if (a.type === 'bouncer_transcript_delta' || a.type === 'bouncer_transcript_done') {
++        setCaption(state.bouncerCaption);
++        if (!firstAudioRef.current) {
++          firstAudioRef.current = true;
++          step('startToFirstBouncerAudioMs', 'startClick');
++        }
++        if (state.topicToolDone && !reactionAudioRef.current) { reactionAudioRef.current = true; step('toolToFirstReactionAudioMs', 'toolReceived'); }
++        if (cueSentRef.current && !verdictAudioRef.current) { verdictAudioRef.current = true; step('larpEndToVerdictAudioMs', 'larpClipEnd'); }
++        if (rtPhase === 'connecting' || rtPhase === 'greeting') setPhase('greeting');
++      } else if (a.type === 'bouncer_audio_started') {
++        if (!firstAudioRef.current) { firstAudioRef.current = true; step('startToFirstBouncerAudioMs', 'startClick'); }
++      } else if (a.type === 'player_transcript') {
++        setPlayerCaption(a.text);
++        if (!playerHeardRef.current && a.text.trim()) { playerHeardRef.current = true; mark('topicSpoken'); }
++      } else if (a.type === 'set_topic') {
++        void handleSetTopic(a.callId, a.topic, alive);
++      } else if (a.type === 'start_pitch') {
++        void handleStartPitch(a.callId, alive);
++      } else if (a.type === 'error') {
++        // Non-fatal server errors (e.g. a rejected update) must not kill the
++        // encounter; surface nothing and keep captions flowing.
++        if (import.meta.env.DEV) console.debug('[realtime] server error event');
++      }
++    }
++    if (state.phase === 'topic_posting' && rtStateRef.current.phase === 'topic_posting') setRtPhase('topic_posting');
++  }, [handleSetTopic, handleStartPitch, mark, rtPhase, setPhase, step]);
++
++  const run = useCallback(async () => {
++    const o = optsRef.current;
++    const sessionId = o.sessionId;
++    if (!sessionId) return;
++    const runId = ++runIdRef.current;
++    const alive = () => runId === runIdRef.current && runningRef.current;
++    runningRef.current = true;
++    startedForRef.current = sessionId;
++    rtStateRef.current = initialRtState();
++    greetedRef.current = false; topicPostedRef.current = false; pitchStartedRef.current = false;
++    pitchSubmittedRef.current = false; cueSentRef.current = false;
++    firstAudioRef.current = false; reactionAudioRef.current = false; verdictAudioRef.current = false; playerHeardRef.current = false;
++    setErrorText(null); setCaption(''); setPlayerCaption('');
++    setLatency({ marks: {}, steps: {}, ttsMs: {}, serverTiming: {} });
++    ensureContext();
++    setPhase('connecting');
++    mark('startClick');
++
++    const fail = (reason: string) => {
++      if (!alive()) return;
++      const wasConnected = connectedRef.current;
++      closeTransport();
++      const handler = optsRef.current.onPreConnectFailure;
++      if (handler && !wasConnected && handler(reason)) return; // wrapper fell back to pipeline
++      setErrorText('Voice chat could not connect — check your connection and mic, then try again.');
++      setPhase('error');
++      runningRef.current = false; startedForRef.current = null;
++    };
++
++    try {
++      if (typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
++        throw new Error('realtime_unavailable: WebRTC unsupported');
++      }
++      // Mic track (reuse the Preparation stream when live; we never stop a stream we don't own).
++      let micStream: MediaStream | null = o.audioStream?.getAudioTracks().some((t) => t.readyState === 'live') ? o.audioStream : null;
++      if (!micStream) {
++        micStream = await withTimeout(
++          navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }),
++          8000, 'mic_timeout'
++        );
++        ownedStreamRef.current = micStream;
++      }
++      recordStreamRef.current = micStream;
++      setupMicAnalyser(micStream);
++      if (!alive()) return;
++
++      // Mint (3 s budget inside mintRealtimeSession). 503/timeout => fallback.
++      const mintedRaw = await mintRealtimeSession(sessionId, { onMeta: (m) => recordTimingRef.current('realtime-mint', m) });
++      if (!alive()) return;
++      const minted = validateMintResponse(mintedRaw);
++      mintedRef.current = minted;
++      mark('mintDone');
++
++      const pc = new RTCPeerConnection();
++      pcRef.current = pc;
++      pc.addEventListener('connectionstatechange', () => {
++        if (pc.connectionState === 'connected' && alive()) { mark('dtlsConnected'); step('clickToDtlsConnectedMs', 'startClick'); }
++        if (pc.connectionState === 'failed' && alive() && !connectedRef.current) fail('webrtc_failed');
++      });
++      pc.ontrack = (e) => {
++        const stream = e.streams[0] ?? new MediaStream([e.track]);
++        if (!audioElRef.current) { audioElRef.current = new Audio(); audioElRef.current.autoplay = true; }
++        const el = audioElRef.current;
++        el.srcObject = stream;
++        void el.play().catch(() => {});
++        setupRemoteAnalyser(stream);
++      };
++      const micTrack = micStream.getAudioTracks()[0];
++      if (!micTrack) throw new Error('realtime_unavailable: no mic track');
++      pc.addTrack(micTrack);
++      const dc = pc.createDataChannel('oai-events');
++      dcRef.current = dc;
++      dc.addEventListener('message', (e) => {
++        if (!alive()) return;
++        try { onServerEvent(JSON.parse(String(e.data)), alive); } catch { /* non-JSON frame */ }
++      });
++
++      const offer = await pc.createOffer();
++      await pc.setLocalDescription(offer);
++      // Wait for ICE gathering (bounded) so the SDP carries candidates.
++      await new Promise<void>((resolve) => {
++        if (pc.iceGatheringState === 'complete') { resolve(); return; }
++        const t = window.setTimeout(resolve, 2500);
++        pc.addEventListener('icegatheringstatechange', function h() {
++          if (pc.iceGatheringState === 'complete') { window.clearTimeout(t); pc.removeEventListener('icegatheringstatechange', h); resolve(); }
++        });
++      });
++      if (!alive()) return;
++      const localSdp = pc.localDescription?.sdp ?? offer.sdp;
++      if (!localSdp) throw new Error('realtime_unavailable: no SDP offer');
++
++      const ctrl = new AbortController();
++      const sdpTimer = window.setTimeout(() => ctrl.abort(), 8000);
++      let answerText: string;
++      try {
++        const res = await fetch(minted.webrtcUrl, {
++          method: 'POST',
++          headers: { Authorization: `Bearer ${minted.ephemeralKey}`, 'Content-Type': 'application/sdp' },
++          body: localSdp,
++          signal: ctrl.signal,
++        });
++        if (!res.ok) throw new Error(`realtime_unavailable: SDP exchange failed (${res.status})`);
++        answerText = await res.text();
++      } finally { window.clearTimeout(sdpTimer); }
++      if (!alive()) return;
++      if (!answerText?.trim()) throw new Error('realtime_unavailable: empty SDP answer');
++      await pc.setRemoteDescription({ type: 'answer', sdp: answerText });
++      mark('sdpDone');
++
++      // Data channel open => greet exactly once (persona lives server-side).
++      await withTimeout(new Promise<void>((resolve, reject) => {
++        if (dc.readyState === 'open') { resolve(); return; }
++        const t = window.setTimeout(() => reject(new Error('dc_timeout')), 8000);
++        dc.addEventListener('open', () => { window.clearTimeout(t); resolve(); }, { once: true });
++        dc.addEventListener('error', () => { window.clearTimeout(t); reject(new Error('dc_error')); }, { once: true });
++        dc.addEventListener('close', () => { window.clearTimeout(t); reject(new Error('dc_closed')); }, { once: true });
++      }), 9000, 'dc_timeout');
++      if (!alive()) return;
++      connectedRef.current = true;
++      setConnected(true);
++      optsRef.current.onConnected?.();
++      setPhase('greeting');
++      startLevelTimer(alive);
++      if (!greetedRef.current) {
++        greetedRef.current = true;
++        send(buildResponseCreate());
++      }
++    } catch (e) {
++      if (!alive()) return;
++      if (connectedRef.current) {
++        setErrorText('Voice chat dropped — the captions and verdict below are still from the server.');
++        setPhase('error');
++        return;
++      }
++      fail(e instanceof Error ? e.message : 'realtime_unavailable');
++    }
++  }, [closeTransport, ensureContext, mark, onServerEvent, send, setPhase, setupMicAnalyser, setupRemoteAnalyser, startLevelTimer, step]);
++
++  const enabled = opts.enabled ?? (typeof window !== 'undefined' ? parseVoiceMode(window.location.search) !== 'pipeline' : true);
++  useEffect(() => {
++    if (!opts.active || !opts.sessionId || !enabled) return;
++    if (startedForRef.current === opts.sessionId) return;
++    void run();
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [opts.active, opts.sessionId, enabled]);
++
++  useEffect(() => {
++    if (!opts.active && startedForRef.current) stopAll();
++  }, [opts.active, stopAll]);
++
++  // Verdict: announce the SERVER decision via voice_cue. The model never
++  // decides access — UI (Verdict page / score ring) reads the server result.
++  const verdictRef = useRef<ResultDone | null>(opts.verdict);
++  verdictRef.current = opts.verdict;
++  useEffect(() => {
++    const v = opts.verdict;
++    if (!v || cueSentRef.current || !pitchSubmittedRef.current || !connectedRef.current) return;
++    cueSentRef.current = true;
++    step('larpEndToVerdictTextMs', 'larpClipEnd');
++    mark('cueSent');
++    setPhase('verdict');
++    const cue = v.voice_cue && v.voice_cue.trim()
++      ? v.voice_cue
++      : `Announce: ${v.access === 'granted' ? 'ACCESS GRANTED' : 'ACCESS DENIED'}. Score ${v.score ?? 0} of ${v.required ?? 50} needed. Base it on this line: ${v.review_line || ''} — one or two casual sentences in character, then stop.`;
++    for (const ev of buildVerdictCueEvents(cue, mintedRef.current?.turnDetection)) send(ev);
++  }, [opts.verdict, mark, send, setPhase, step]);
++
++  const manualStop = useCallback(() => { manualStopRef.current?.(); }, []);
++  const tapToTalk = useCallback(() => {}, []);
++  const state: ConvState = RT_TO_CONV[rtPhase];
++
++  return {
++    state,
++    label: RT_STATE_LABELS[rtPhase],
++    rtPhase,
++    caption,
++    playerCaption,
++    level,
++    isRecording,
++    recordingKind,
++    tapFallback: false,
++    previewStream,
++    errorText,
++    elapsedSeconds,
++    latency,
++    manualStop,
++    tapToTalk,
++    start: () => { void run(); },
++    stopAll,
++    preload: (_kind?: string) => {},
++    recordTiming,
++    connected,
++    mode: 'realtime' as const,
++  };
++}
+diff --git a/client/src/hooks/useUnifiedVoice.ts b/client/src/hooks/useUnifiedVoice.ts
+new file mode 100644
+index 0000000..bc8402e
+--- /dev/null
++++ b/client/src/hooks/useUnifiedVoice.ts
+@@ -0,0 +1,135 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { postTopicJson } from '../api/realtime';
++import { useConversationalVoice, type UseConversationalVoiceOptions } from './useConversationalVoice';
++import { useRealtimeVoice } from './useRealtimeVoice';
++import {
++  fallbackMode, initialVoiceMode, parseVoiceMode, type VoiceMode, type VoiceModeOverride,
++} from '../voice/realtime';
++import type { TopicResponse } from '../types/game';
++import type { ApiMeta } from '../api/client';
++
++export interface UseUnifiedVoiceOptions extends UseConversationalVoiceOptions {
++  /** JSON topic result handler; defaults to postTopicJson + onTopicApplied. */
++  onTopicJson?: (topic: string, opts: { onMeta: (m: ApiMeta) => void }) => Promise<TopicResponse | null>;
++  /** Applies a JSON topic result to game state (phase -> encounter_larp). */
++  onTopicApplied?: (res: TopicResponse) => void;
++}
++
++function browserCanRealtime(): { hasRTC: boolean; hasMedia: boolean } {
++  return {
++    hasRTC: typeof RTCPeerConnection !== 'undefined',
++    hasMedia: typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia),
++  };
++}
++
++/**
++ * Mode selection (contracts/realtime-api.md):
++ * - ?voice=pipeline  -> pipeline hook only.
++ * - ?voice=realtime  -> realtime only; a pre-connect failure surfaces an error.
++ * - default/auto     -> try realtime first (mint 3 s budget + WebRTC connect);
++ *   any pre-connection failure (incl. 503 realtime_unavailable) automatically
++ *   falls back to the existing pipeline hook useConversationalVoice.
++ * Nothing is remembered in localStorage; the choice is per page load/session.
++ * Both hooks are always called (rules of hooks) but gated by `active`.
++ */
++export function useUnifiedVoice(opts: UseUnifiedVoiceOptions) {
++  const overrideRef = useRef<VoiceModeOverride>(
++    typeof window !== 'undefined' ? parseVoiceMode(window.location.search) : 'auto'
++  );
++  const initialMode = useCallback((): VoiceMode => {
++    const { hasRTC, hasMedia } = browserCanRealtime();
++    return initialVoiceMode({ override: overrideRef.current, hasRTCPeerConnection: hasRTC, hasMediaDevices: hasMedia });
++  }, []);
++  const [mode, setMode] = useState<VoiceMode>(() => initialMode());
++  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
++  const modeSessionRef = useRef<string | null>(null);
++
++  // Fresh decision per game session (replay retries realtime in auto mode).
++  useEffect(() => {
++    if (opts.sessionId && modeSessionRef.current !== opts.sessionId) {
++      modeSessionRef.current = opts.sessionId;
++      setMode(initialMode());
++      setFallbackReason(null);
++    }
++  }, [opts.sessionId, initialMode]);
++
++  const onPreConnectFailure = useCallback((reason: string): boolean => {
++    if (fallbackMode(overrideRef.current) === 'pipeline') {
++      setFallbackReason(reason);
++      setMode('pipeline');
++      return true;
++    }
++    return false; // forced realtime: hook surfaces the error itself
++  }, []);
++
++  const onConnected = useCallback(() => setMode('realtime'), []);
++
++  const pipelineActive = opts.active && mode === 'pipeline';
++  const realtimeActive = opts.active && mode !== 'pipeline';
++
++  const pipeline = useConversationalVoice({
++    active: pipelineActive,
++    sessionId: opts.sessionId,
++    scenario: opts.scenario,
++    greetingText: opts.greetingText,
++    audioStream: opts.audioStream,
++    getVideoStream: opts.getVideoStream,
++    onTopicClip: opts.onTopicClip,
++    onLarpClip: opts.onLarpClip,
++    verdict: opts.verdict,
++    fast: opts.fast,
++  });
++
++  const onTopicJson = useCallback(async (topic: string, o: { onMeta: (m: ApiMeta) => void }) => {
++    if (opts.onTopicJson) return opts.onTopicJson(topic, o);
++    const id = opts.sessionId;
++    if (!id) return null;
++    try {
++      const res = await postTopicJson(id, topic, { onMeta: o.onMeta });
++      opts.onTopicApplied?.(res);
++      return res;
++    } catch {
++      return null;
++    }
++  }, [opts]);
++
++  const realtime = useRealtimeVoice({
++    active: realtimeActive,
++    enabled: mode !== 'pipeline',
++    sessionId: opts.sessionId,
++    scenario: opts.scenario,
++    audioStream: opts.audioStream,
++    getVideoStream: opts.getVideoStream,
++    onTopicJson,
++    onLarpClip: opts.onLarpClip,
++    verdict: opts.verdict,
++    fast: opts.fast,
++    onPreConnectFailure,
++    onConnected,
++  });
++
++  const selected = mode === 'pipeline' ? pipeline : realtime;
++
++  // Final word on window.__latency (both sub-hooks also write it): shape stays
++  // pipeline-compatible ({marks, steps, ttsMs, serverTiming}) plus `mode`.
++  useEffect(() => {
++    (window as unknown as { __latency?: unknown }).__latency = {
++      ...selected.latency,
++      mode: mode === 'pipeline' ? 'pipeline' : 'realtime',
++      fallbackReason,
++    };
++  }, [selected.latency, mode, fallbackReason]);
++
++  return {
++    ...selected,
++    mode: (mode === 'pipeline' ? 'pipeline' : 'realtime') as 'pipeline' | 'realtime',
++    fallbackReason,
++    rtConnected: realtime.connected,
++    preload: (kind: Parameters<typeof pipeline.preload>[0]) => pipeline.preload(kind),
++    recordTiming: (mode === 'pipeline' ? pipeline.recordTiming : realtime.recordTiming),
++    pipeline,
++    realtime,
++  };
++}
++
++export { parseVoiceMode };
+diff --git a/client/src/types/game.ts b/client/src/types/game.ts
+index 301ee7b..a44b68d 100644
+--- a/client/src/types/game.ts
++++ b/client/src/types/game.ts
+@@ -62,6 +62,8 @@ export interface ResultDone {
+   score?: number;
+   /** Minimum score to be let in; access granted iff score >= required. */
+   required?: number;
++  /** Server-authored realtime announcement instruction (contracts/realtime-api.md). */
++  voice_cue?: string;
+ }
+ 
+ export interface ResultError {
+diff --git a/client/src/voice/realtime.test.ts b/client/src/voice/realtime.test.ts
+new file mode 100644
+index 0000000..d76a64c
+--- /dev/null
++++ b/client/src/voice/realtime.test.ts
+@@ -0,0 +1,125 @@
++// Unit tests for the pure realtime module.
++// Run: node --experimental-strip-types --test src/voice/realtime.test.ts
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import { test } from 'node:test';
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import assert from 'node:assert/strict';
++import {
++  parseVoiceMode, initialVoiceMode, fallbackMode, isRealtimeUnavailable,
++  validateMintResponse, buildSessionUpdate, buildResponseCreate,
++  buildFunctionCallOutput, buildVerdictCueEvents, parseFunctionArguments,
++  cleanTopicArg, initialRtState, reduceRealtimeEvent, markNow, stepFrom,
++} from './realtime.ts';
++
++test('mode override: ?voice parsing, auto default, junk -> auto', () => {
++  assert.equal(parseVoiceMode('?voice=realtime&debug=1'), 'realtime');
++  assert.equal(parseVoiceMode('voice=pipeline'), 'pipeline');
++  assert.equal(parseVoiceMode('?voice=banana'), 'auto');
++  assert.equal(parseVoiceMode(''), 'auto');
++  assert.equal(parseVoiceMode(undefined), 'auto');
++});
++
++test('mode selection: pipeline forced / no RTC / no media -> pipeline; auto tries realtime', () => {
++  assert.equal(initialVoiceMode({ override: 'pipeline', hasRTCPeerConnection: true, hasMediaDevices: true }), 'pipeline');
++  assert.equal(initialVoiceMode({ override: 'auto', hasRTCPeerConnection: false, hasMediaDevices: true }), 'pipeline');
++  assert.equal(initialVoiceMode({ override: 'auto', hasRTCPeerConnection: true, hasMediaDevices: false }), 'pipeline');
++  assert.equal(initialVoiceMode({ override: 'auto', hasRTCPeerConnection: true, hasMediaDevices: true }), 'realtime');
++  assert.equal(initialVoiceMode({ override: 'realtime', hasRTCPeerConnection: true, hasMediaDevices: true }), 'realtime');
++  assert.equal(initialVoiceMode({ override: 'auto', hasRTCPeerConnection: true, hasMediaDevices: true, mintFailed: true }), 'pipeline');
++});
++
++test('fallback: auto -> pipeline, forced realtime stays (error surfaced by caller)', () => {
++  assert.equal(fallbackMode('auto'), 'pipeline');
++  assert.equal(fallbackMode('pipeline'), 'pipeline');
++  assert.equal(fallbackMode('realtime'), 'realtime');
++  assert.equal(isRealtimeUnavailable(503, 'realtime_unavailable'), true);
++  assert.equal(isRealtimeUnavailable(503), true);
++  assert.equal(isRealtimeUnavailable(200, null), false);
++  assert.equal(isRealtimeUnavailable(503, 'something_else'), false);
++});
++
++test('mint validation: accepts contract shape, rejects missing/expired, never needs the secret', () => {
++  const ok = validateMintResponse({
++    client_secret: { value: 'ek_test', expires_at: 2000 },
++    model: 'gpt-realtime-2.1-mini',
++    session_hints: { voice: 'marin', turn_detection: { type: 'semantic_vad', eagerness: 'high', create_response: true, interrupt_response: true } },
++    webrtc_url: 'https://api.openai.com/v1/realtime/calls',
++  }, 1000);
++  assert.equal(ok.model, 'gpt-realtime-2.1-mini');
++  assert.equal(ok.turnDetection.create_response, true);
++  assert.throws(() => validateMintResponse({ client_secret: { value: '', expires_at: 2000 } }, 1000));
++  assert.throws(() => validateMintResponse({ client_secret: { value: 'ek_x', expires_at: 1005 } }, 1000));
++  assert.throws(() => validateMintResponse(null, 1000));
++});
++
++test('event builders: quiet session.update for pitch, restore for verdict, function output, voice_cue', () => {
++  const turn = { type: 'semantic_vad', eagerness: 'high', create_response: true, interrupt_response: true };
++  const quiet = buildSessionUpdate(turn, false) as any;
++  assert.equal(quiet.type, 'session.update');
++  assert.equal(quiet.session.audio.input.turn_detection.create_response, false);
++  assert.equal(quiet.session.audio.input.turn_detection.type, 'semantic_vad');
++  const loud = buildSessionUpdate(turn, true) as any;
++  assert.equal(loud.session.audio.input.turn_detection.create_response, true);
++  assert.deepEqual(buildResponseCreate(), { type: 'response.create' });
++  assert.equal((buildResponseCreate('say hi') as any).response.instructions, 'say hi');
++  const out = buildFunctionCallOutput('call_1', { ok: true, topic: 'indexes' }) as any;
++  assert.equal(out.type, 'conversation.item.create');
++  assert.equal(out.item.type, 'function_call_output');
++  assert.equal(out.item.call_id, 'call_1');
++  assert.deepEqual(JSON.parse(out.item.output), { ok: true, topic: 'indexes' });
++  const cueEvents = buildVerdictCueEvents('Announce: ACCESS GRANTED. Score 74 of 50 needed.', turn) as any[];
++  assert.equal(cueEvents[0].type, 'session.update');
++  assert.equal(cueEvents[0].session.audio.input.turn_detection.create_response, true);
++  assert.equal(cueEvents[1].type, 'conversation.item.create');
++  assert.equal(cueEvents[2].type, 'response.create');
++  assert.match(cueEvents[2].response.instructions, /ACCESS GRANTED/);
++});
++
++test('function args parsing is junk-tolerant; topic cleaned and capped', () => {
++  assert.deepEqual(parseFunctionArguments('{"topic":"db indexes"}'), { topic: 'db indexes' });
++  assert.deepEqual(parseFunctionArguments('not json'), {});
++  assert.deepEqual(parseFunctionArguments(undefined), {});
++  assert.equal(cleanTopicArg({ topic: '  a\u0001 b  ' }), 'a b');
++  assert.equal(cleanTopicArg({ topic: 'x'.repeat(500) }).length, 200);
++  assert.equal(cleanTopicArg({}), '');
++});
++
++test('reducer: transcript deltas accumulate, done replaces; player transcript captured', () => {
++  let s = initialRtState();
++  let r = reduceRealtimeEvent(s, { type: 'response.output_audio_transcript.delta', item_id: 'i1', delta: 'Ohhh, ' });
++  s = r.state; assert.equal(s.bouncerCaption, 'Ohhh, ');
++  r = reduceRealtimeEvent(s, { type: 'response.output_audio_transcript.delta', item_id: 'i1', delta: 'the LARPER!' });
++  s = r.state; assert.equal(s.bouncerCaption, 'Ohhh, the LARPER!');
++  r = reduceRealtimeEvent(s, { type: 'response.output_audio_transcript.done', item_id: 'i1', transcript: 'Ohhh, the LARPER has arrived!' });
++  assert.equal(r.state.bouncerCaption, 'Ohhh, the LARPER has arrived!');
++  r = reduceRealtimeEvent(r.state, { type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'my topic is indexes' });
++  assert.equal(r.state.playerCaption, 'my topic is indexes');
++  assert.equal(r.actions[0].type, 'player_transcript');
++});
++
++test('reducer: set_topic + start_pitch tool calls fire once per call_id (dedupe across event shapes)', () => {
++  let s = initialRtState();
++  let r = reduceRealtimeEvent(s, { type: 'response.function_call_arguments.done', call_id: 'c1', name: 'set_topic', arguments: '{"topic":"database indexes"}' });
++  s = r.state;
++  assert.equal(s.phase, 'topic_posting'); assert.equal(s.topic, 'database indexes');
++  assert.deepEqual(r.actions, [{ type: 'set_topic', callId: 'c1', topic: 'database indexes' }]);
++  // duplicate delivery via output_item.done must not re-fire
++  r = reduceRealtimeEvent(s, { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name: 'set_topic', arguments: '{"topic":"other"}' } });
++  assert.equal(r.actions.length, 0); assert.equal(r.state.topic, 'database indexes');
++  r = reduceRealtimeEvent(r.state, { type: 'response.function_call_arguments.done', call_id: 'c2', name: 'start_pitch', arguments: '{}' });
++  assert.equal(r.state.phase, 'pitch_invite');
++  assert.deepEqual(r.actions, [{ type: 'start_pitch', callId: 'c2' }]);
++  // unknown events are no-ops
++  r = reduceRealtimeEvent(r.state, { type: 'input_audio_buffer.speech_started' });
++  assert.equal(r.actions.length, 0);
++  r = reduceRealtimeEvent(r.state, null);
++  assert.equal(r.actions.length, 0);
++});
++
++test('latency marks/steps: step only when the from-mark exists', () => {
++  let m = markNow({ marks: {}, steps: {} }, 'startClick', 1000);
++  m = stepFrom(m, 'clickToFirstAudioMs', 'startClick', 1750);
++  assert.equal(m.steps.clickToFirstAudioMs, 750);
++  const m2 = stepFrom(m, 'nope', 'missingMark', 2000);
++  assert.equal(m2.steps.nope, undefined);
++});
+diff --git a/client/src/voice/realtime.ts b/client/src/voice/realtime.ts
+new file mode 100644
+index 0000000..75eee98
+--- /dev/null
++++ b/client/src/voice/realtime.ts
+@@ -0,0 +1,262 @@
++// Pure realtime-voice logic: mode selection, GA Realtime event builders,
++// event reducer, mint validation, latency marks. No DOM, no fetch, no timers
++// owned here — useRealtimeVoice drives side effects from reducer actions.
++// Server contract: contracts/realtime-api.md (this repo, integrator-owned).
++// Official shapes: POST https://api.openai.com/v1/realtime/calls with
++// Authorization: Bearer <ephemeral> + Content-Type: application/sdp,
++// data channel "oai-events".
++
++export type VoiceModeOverride = 'realtime' | 'pipeline' | 'auto';
++export type VoiceMode = 'realtime' | 'pipeline' | 'deciding';
++
++export type RtPhase =
++  | 'idle' | 'connecting' | 'greeting' | 'chat' | 'topic_posting'
++  | 'pitch_invite' | 'pitch_recording' | 'judging' | 'verdict' | 'done' | 'error';
++
++export const RT_STATE_LABELS: Record<RtPhase, string> = {
++  idle: 'Ready when you are',
++  connecting: 'Starting…',
++  greeting: 'Bouncer talking…',
++  chat: 'Your turn — talk to the bouncer',
++  topic_posting: 'Sending your topic…',
++  pitch_invite: 'Bouncer talking…',
++  pitch_recording: 'Pitch time — convince me',
++  judging: 'Thinking…',
++  verdict: 'Verdict',
++  done: 'Done',
++  error: 'Something needs another try',
++};
++
++/** ?voice=realtime|pipeline forces a mode; anything else (or absent) = auto (try realtime first). */
++export function parseVoiceMode(search: string | null | undefined): VoiceModeOverride {
++  if (!search) return 'auto';
++  const v = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('voice');
++  return v === 'realtime' || v === 'pipeline' ? v : 'auto';
++}
++
++export interface ModeInputs {
++  override: VoiceModeOverride;
++  hasRTCPeerConnection: boolean;
++  hasMediaDevices: boolean;
++  /** e.g. server answered 503 realtime_unavailable, or the mint timed out. */
++  mintFailed?: boolean;
++}
++
++/** Initial mode before any async attempt. Auto always *tries* realtime when the browser can. */
++export function initialVoiceMode(inp: ModeInputs): VoiceMode {
++  if (inp.override === 'pipeline') return 'pipeline';
++  if (!inp.hasRTCPeerConnection || !inp.hasMediaDevices) return 'pipeline';
++  if (inp.override === 'realtime') return 'realtime';
++  return inp.mintFailed ? 'pipeline' : 'realtime';
++}
++
++/** After a pre-connection realtime failure: auto falls back; forced realtime surfaces an error instead. */
++export function fallbackMode(override: VoiceModeOverride): VoiceMode {
++  return override === 'realtime' ? 'realtime' : 'pipeline';
++}
++
++export function isRealtimeUnavailable(status: number, code?: string | null): boolean {
++  return status === 503 && (code === 'realtime_unavailable' || code === undefined || code === null);
++}
++
++// ---------- mint response (never log the ephemeral value) ----------
++export interface MintedSession {
++  ephemeralKey: string;
++  expiresAtSec: number;
++  model: string;
++  webrtcUrl: string;
++  turnDetection: { type: string; eagerness?: string; create_response: boolean; interrupt_response: boolean };
++  voice?: string;
++}
++
++const DEFAULT_TURN = { type: 'semantic_vad', eagerness: 'high', create_response: true, interrupt_response: true };
++
++export function validateMintResponse(data: unknown, nowSec = Math.floor(Date.now() / 1000)): MintedSession {
++  const d = (data ?? {}) as Record<string, any>;
++  const value = d?.client_secret?.value ?? d?.value;
++  const expires = Number(d?.client_secret?.expires_at ?? d?.expires_at);
++  if (typeof value !== 'string' || !value.trim()) throw new Error('realtime_unavailable: malformed mint response');
++  if (!Number.isFinite(expires) || expires <= nowSec + 10) throw new Error('realtime_unavailable: ephemeral already expired');
++  const hints = (d.session_hints ?? {}) as Record<string, any>;
++  const td = (hints.turn_detection ?? {}) as Record<string, any>;
++  return {
++    ephemeralKey: value,
++    expiresAtSec: expires,
++    model: typeof d.model === 'string' && d.model ? d.model : 'gpt-realtime-2.1-mini',
++    webrtcUrl: typeof d.webrtc_url === 'string' && d.webrtc_url ? d.webrtc_url : 'https://api.openai.com/v1/realtime/calls',
++    turnDetection: {
++      type: typeof td.type === 'string' && td.type ? td.type : DEFAULT_TURN.type,
++      eagerness: typeof td.eagerness === 'string' ? td.eagerness : DEFAULT_TURN.eagerness,
++      create_response: td.create_response !== false,
++      interrupt_response: td.interrupt_response !== false,
++    },
++    voice: typeof hints.voice === 'string' ? hints.voice : undefined,
++  };
++}
++
++// ---------- client-event builders (GA shapes) ----------
++export function buildSessionUpdate(turn: MintedSession['turnDetection'] | null | undefined, createResponse: boolean) {
++  const base = turn ?? DEFAULT_TURN;
++  return {
++    type: 'session.update',
++    session: {
++      audio: {
++        input: {
++          turn_detection: {
++            type: base.type || 'semantic_vad',
++            ...(base.eagerness ? { eagerness: base.eagerness } : {}),
++            create_response: createResponse,
++            interrupt_response: createResponse,
++          },
++        },
++      },
++    },
++  };
++}
++
++export function buildResponseCreate(instructions?: string | null) {
++  return instructions
++    ? { type: 'response.create', response: { instructions: String(instructions).slice(0, 4000) } }
++    : { type: 'response.create' };
++}
++
++export function buildFunctionCallOutput(callId: string, output: unknown) {
++  return {
++    type: 'conversation.item.create',
++    item: {
++      type: 'function_call_output',
++      call_id: String(callId),
++      output: typeof output === 'string' ? output : JSON.stringify(output ?? {}),
++    },
++  };
++}
++
++export function buildVerdictCueEvents(voiceCue: string, turn: MintedSession['turnDetection'] | null | undefined) {
++  const cue = String(voiceCue || '').trim();
++  return [
++    buildSessionUpdate(turn, true),
++    {
++      type: 'conversation.item.create',
++      item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Server verdict cue (announce this decision only): ${cue}` }] },
++    },
++    buildResponseCreate(cue),
++  ];
++}
++
++export function parseFunctionArguments(raw: unknown): Record<string, unknown> {
++  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
++  if (typeof raw !== 'string' || !raw.trim()) return {};
++  try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
++}
++
++export function cleanTopicArg(raw: unknown): string {
++  const t = String((raw as any)?.topic ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
++  return t.slice(0, 200);
++}
++
++// ---------- server-event reducer ----------
++export type RtAction =
++  | { type: 'bouncer_transcript_delta'; itemId: string; text: string }
++  | { type: 'bouncer_transcript_done'; itemId: string; text: string }
++  | { type: 'bouncer_audio_started' }
++  | { type: 'player_transcript'; itemId: string; text: string }
++  | { type: 'set_topic'; callId: string; topic: string }
++  | { type: 'start_pitch'; callId: string }
++  | { type: 'session_ready' }
++  | { type: 'error'; message: string };
++
++export interface RtState {
++  phase: RtPhase;
++  bouncerCaption: string;
++  playerCaption: string;
++  topic: string;
++  seenCallIds: string[];
++  greeted: boolean;
++  topicToolDone: boolean;
++  pitchStarted: boolean;
++  heardBouncerAudio: boolean;
++  lastBouncerItemId: string;
++}
++
++export function initialRtState(): RtState {
++  return { phase: 'idle', bouncerCaption: '', playerCaption: '', topic: '', seenCallIds: [], greeted: false, topicToolDone: false, pitchStarted: false, heardBouncerAudio: false, lastBouncerItemId: '' };
++}
++
++export function reduceRealtimeEvent(state: RtState, ev: any): { state: RtState; actions: RtAction[] } {
++  const s: RtState = { ...state, seenCallIds: [...state.seenCallIds] };
++  const actions: RtAction[] = [];
++  if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string') return { state: s, actions };
++  const itemId = String(ev.item_id ?? '');
++  switch (ev.type) {
++    case 'session.created':
++    case 'session.updated':
++      actions.push({ type: 'session_ready' });
++      break;
++    case 'response.output_audio_transcript.delta':
++      actions.push({ type: 'bouncer_transcript_delta', itemId, text: String(ev.delta ?? '') });
++      if (typeof ev.delta === 'string' && ev.delta) {
++        if (itemId && itemId !== s.lastBouncerItemId) { s.bouncerCaption = ''; s.lastBouncerItemId = itemId; }
++        s.bouncerCaption += ev.delta; if (!s.heardBouncerAudio) s.heardBouncerAudio = true;
++      }
++      break;
++    case 'response.output_audio_transcript.done':
++      actions.push({ type: 'bouncer_transcript_done', itemId, text: String(ev.transcript ?? '') });
++      if (typeof ev.transcript === 'string' && ev.transcript) s.bouncerCaption = ev.transcript;
++      break;
++    case 'response.output_audio.delta':
++      actions.push({ type: 'bouncer_audio_started' });
++      s.heardBouncerAudio = true;
++      break;
++    case 'conversation.item.input_audio_transcription.completed':
++      actions.push({ type: 'player_transcript', itemId, text: String(ev.transcript ?? '') });
++      if (typeof ev.transcript === 'string' && ev.transcript) s.playerCaption = ev.transcript;
++      break;
++    case 'input_audio_buffer.speech_started':
++      // barge-in is native (interrupt_response=true); nothing to do client-side.
++      break;
++    case 'response.function_call_arguments.done': {
++      const callId = String(ev.call_id ?? ev.item_id ?? '');
++      const name = String(ev.name ?? '');
++      if (!callId || s.seenCallIds.includes(callId)) break;
++      s.seenCallIds.push(callId);
++      if (name === 'set_topic') {
++        const topic = cleanTopicArg(parseFunctionArguments(ev.arguments));
++        s.topic = topic; s.topicToolDone = true; s.phase = 'topic_posting';
++        actions.push({ type: 'set_topic', callId, topic });
++      } else if (name === 'start_pitch') {
++        s.pitchStarted = true; s.phase = 'pitch_invite';
++        actions.push({ type: 'start_pitch', callId });
++      }
++      break;
++    }
++    case 'response.output_item.done': {
++      const item = ev.item ?? {};
++      if (item.type !== 'function_call') break;
++      const callId = String(item.call_id ?? item.id ?? '');
++      if (!callId || s.seenCallIds.includes(callId)) break;
++      s.seenCallIds.push(callId);
++      const args = parseFunctionArguments(item.arguments);
++      if (item.name === 'set_topic') { const topic = cleanTopicArg(args); s.topic = topic; s.topicToolDone = true; s.phase = 'topic_posting'; actions.push({ type: 'set_topic', callId, topic }); }
++      else if (item.name === 'start_pitch') { s.pitchStarted = true; s.phase = 'pitch_invite'; actions.push({ type: 'start_pitch', callId }); }
++      break;
++    }
++    case 'error':
++      actions.push({ type: 'error', message: String(ev.error?.message ?? ev.message ?? 'realtime error') });
++      break;
++    default:
++      break;
++  }
++  return { state: s, actions };
++}
++
++// ---------- latency marks (compatible with ?debug=1 window.__latency) ----------
++export interface LatencyMarks { marks: Record<string, number>; steps: Record<string, number>; }
++export function markNow(m: LatencyMarks, name: string, now = performanceNow()): LatencyMarks {
++  return { marks: { ...m.marks, [name]: now }, steps: m.steps };
++}
++export function stepFrom(m: LatencyMarks, stepName: string, fromMark: string, now = performanceNow()): LatencyMarks {
++  const from = m.marks[fromMark];
++  if (from === undefined) return m;
++  return { marks: m.marks, steps: { ...m.steps, [stepName]: Math.round(now - from) } };
++}
++function performanceNow(): number { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
+-- 
+2.43.0
+

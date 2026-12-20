@@ -1,0 +1,53 @@
+From c5e0b12125e2a76313f27cf05db595e368869718 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 17:54:41 +0530
+Subject: [PATCH 03/19] fix(csp): move boot/loading inline styles to classes
+
+---
+ client/index.html           | 12 ++++++------
+ client/src/styles/index.css |  7 +++++++
+ 2 files changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/client/index.html b/client/index.html
+index 4eb1909..7caf51c 100644
+--- a/client/index.html
++++ b/client/index.html
+@@ -11,14 +11,14 @@
+       rel="stylesheet"
+     />
+   </head>
+-  <body class="bg-[#0A090B] text-[#F5F0E8] antialiased selection:bg-[#BB2649] selection:text-[#F5F0E8]" style="background:#0A090B">
++  <body class="bg-[#0A090B] text-[#F5F0E8] antialiased selection:bg-[#BB2649] selection:text-[#F5F0E8]">
+     <div id="root">
+       <!-- Visible loading state (replaced by React on mount) — never a black void while chunks/fonts load. Fonts use display=swap so they never block this. -->
+-      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#0A090B;color:#F5F0E8;font-family:Georgia,serif;text-align:center;padding:24px">
+-        <p style="letter-spacing:.35em;font-size:11px;color:#BB2649;font-family:monospace;text-transform:uppercase">Underground Entry Trial</p>
+-        <p style="font-size:28px;margin:0">BLUFF YOUR WAY IN</p>
+-        <p style="font-size:13px;color:#858087;font-family:monospace" role="status">Opening the club…</p>
+-        <noscript><p style="color:#F5F0E8">This game needs JavaScript. Please enable it and reload.</p></noscript>
++      <div class="boot">
++        <p class="boot-kicker">Underground Entry Trial</p>
++        <p class="boot-title">BLUFF YOUR WAY IN</p>
++        <p class="boot-status" role="status">Opening the club…</p>
++        <noscript><p class="boot-noscript">This game needs JavaScript. Please enable it and reload.</p></noscript>
+       </div>
+     </div>
+     <script type="module" src="/src/main.tsx"></script>
+diff --git a/client/src/styles/index.css b/client/src/styles/index.css
+index 754d125..f68e07a 100644
+--- a/client/src/styles/index.css
++++ b/client/src/styles/index.css
+@@ -70,3 +70,10 @@ body,
+     scroll-behavior: auto !important;
+   }
+ }
++
++/* Boot/loading state (index.html) — classes only: CSP forbids inline style attributes. */
++.boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #0A090B; color: #F5F0E8; font-family: Georgia, serif; text-align: center; padding: 24px; }
++.boot-kicker { letter-spacing: .35em; font-size: 11px; color: #BB2649; font-family: monospace; text-transform: uppercase; margin: 0; }
++.boot-title { font-size: 28px; margin: 0; }
++.boot-status { font-size: 13px; color: #858087; font-family: monospace; margin: 0; }
++.boot-noscript { color: #F5F0E8; }
+-- 
+2.43.0
+

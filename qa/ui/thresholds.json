@@ -1,0 +1,36 @@
+{
+  "_note": "Frame thresholds are for headless swiftshader (software GL): generous, meant to catch regressions, not to certify real-GPU FPS.",
+  "default": {
+    "p95MsMax": 120,
+    "longTaskMsMax": 2500
+  },
+  "screens": {
+    "landing": {
+      "p95MsMax": 150,
+      "longTaskMsMax": 3500
+    },
+    "encounter-approach": {
+      "p95MsMax": 200,
+      "longTaskMsMax": 4000
+    }
+  },
+  "minContrast": 4.5,
+  "gl3d": {
+    "default": {
+      "p95MsMax": 300,
+      "longTaskMsMax": 40000
+    },
+    "screens": {
+      "landing": {
+        "p95MsMax": 1000,
+        "longTaskMsMax": 40000
+      }
+    },
+    "minMeanLuminance": {
+      "default": 0.07
+    }
+  },
+  "minMeanLuminance": {
+    "default": 0.08
+  }
+}
