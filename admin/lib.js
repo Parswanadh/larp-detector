@@ -146,6 +146,122 @@ export function parseLines(text) {
 export function linesToText(lines) {
   return Array.isArray(lines) ? lines.join('\n') : '';
 }
+/* ---------- Latency panel (admin-latency) ---------- */
+// Mirror of ops/latency-budgets.json (the server does not serve that file);
+// a `budgets` field on the latency response, when present, overrides these.
+export const LATENCY_BUDGETS = Object.freeze({
+  greeting_tts_first_byte_ms: Object.freeze({ p50: 1000, p90: 2000 }),
+  topic_reply_ttfb_ms: Object.freeze({ p50: 2500, p90: 4000 }),
+  verdict_text_ms: Object.freeze({ p50: 7000, p90: 11000 }),
+  verdict_ttfb_ms: Object.freeze({ p50: 9000, p90: 13000 }),
+});
+
+/** Accept a budgets payload shaped like ops/latency-budgets.json ({budgets:{…}}) or a flat {key:{p50,p90}} map. */
+export function normalizeBudgets(input) {
+  const src = input && typeof input === 'object' && input.budgets && typeof input.budgets === 'object' ? input.budgets : input;
+  const out = {};
+  if (!src || typeof src !== 'object') return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (v && typeof v === 'object' && Number.isFinite(Number(v.p50)) && Number.isFinite(Number(v.p90))) {
+      out[k] = { p50: Number(v.p50), p90: Number(v.p90) };
+    }
+  }
+  return out;
+}
+
+/**
+ * Budget for a latency step name, or null. Step names come from
+ * server/voice/metrics.js (`tts_ttfb_<kind>_ms`, `judge_total_ms`, …);
+ * any unknown step (e.g. a future `factcheck`) simply gets no budget here
+ * and still renders. An exact budget-key match always wins.
+ */
+export function budgetForStep(step, budgets) {
+  const table = { ...LATENCY_BUDGETS, ...normalizeBudgets(budgets) };
+  const s = String(step || '').toLowerCase();
+  if (table[s]) return { id: s, ...table[s] };
+  const pick = (id) => (table[id] ? { id, ...table[id] } : null);
+  // A budget key whose name (sans trailing _ms) prefixes the step, e.g. factcheck_ms -> factcheck.
+  for (const id of Object.keys(table)) {
+    const base = id.replace(/_ms$/, '');
+    if (s === base || s.startsWith(`${base}_`)) return pick(id);
+  }
+  if (s.includes('greeting') && s.includes('tts')) return pick('greeting_tts_first_byte_ms');
+  if (s.includes('topic_reply') && s.includes('tts')) return pick('topic_reply_ttfb_ms');
+  if (s.includes('verdict') && s.includes('tts')) return pick('verdict_ttfb_ms');
+  if (s.includes('verdict') && s.includes('text')) return pick('verdict_text_ms');
+  if (['judge_total_ms', 'time_to_result_ms', 'judge_judge_ms'].includes(s)) return pick('verdict_text_ms');
+  if (s === 'tts_first_byte_ms') return pick('greeting_tts_first_byte_ms');
+  return null;
+}
+
+/**
+ * Traffic-light status for one step vs its budget.
+ * ok = p50 and p90 within budget · warn = p50 over, p90 within ·
+ * bad = p90 over · none = no budget (or no samples).
+ */
+export function latencyStatus(stat, budget) {
+  if (!budget || !stat || stat.n == null || stat.n === 0) return 'none';
+  const p50 = Number(stat.p50); const p90 = Number(stat.p90);
+  if (Number.isFinite(p90) && p90 > budget.p90) return 'bad';
+  if (Number.isFinite(p50) && p50 > budget.p50) return 'warn';
+  if (Number.isFinite(p50) || Number.isFinite(p90)) return 'ok';
+  return 'none';
+}
+
+export const LATENCY_STATUS_LABEL = Object.freeze({
+  ok: 'Within budget', warn: 'p50 over budget', bad: 'p90 over budget', none: 'No budget',
+});
+
+/** Preferred display order for known steps; unknown steps follow alphabetically. */
+export const LATENCY_STEP_ORDER = Object.freeze([
+  'session_create_ms', 'topic_extract_ms', 'topic_stt_ms', 'topic_llm_ms', 'topic_total_ms',
+  'tts_ttfb_greeting_ms', 'tts_first_byte_ms', 'tts_ttfb_topic_reply_ms',
+  'judge_queue_ms', 'judge_transcribe_ms', 'judge_judge_ms', 'factcheck', 'factcheck_ms',
+  'judge_total_ms', 'time_to_result_ms', 'tts_ttfb_verdict_ms', 'verdict_ttfb_ms', 'verdict_text_ms',
+]);
+
+export function sortLatencySteps(steps) {
+  const names = Object.keys(steps || {});
+  const rank = (n) => { const i = LATENCY_STEP_ORDER.indexOf(String(n).toLowerCase()); return i === -1 ? LATENCY_STEP_ORDER.length : i; };
+  return names.sort((a, b) => (rank(a) - rank(b)) || a.localeCompare(b));
+}
+
+/** 850 -> "850 ms", 2600 -> "2.6 s", null/NaN -> "–". */
+export function formatMs(ms) {
+  if (ms == null || ms === '') return '–';
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return '–';
+  if (n < 1000) return `${Math.round(n)} ms`;
+  return `${(n / 1000).toFixed(1)} s`;
+}
+
+/** Convincingness score shown to players: 100 − bluff (contracts/voice-api.md). */
+export function scoreFromBluff(bluff) {
+  const n = Number(bluff);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, 100 - Math.round(n)));
+}
+/** Minimum score to be let in: 100 − access_threshold. */
+export function requiredFromThreshold(threshold) {
+  const n = Number(threshold);
+  return Number.isInteger(n) && n >= 1 && n <= 99 ? 100 - n : null;
+}
+
+/** Mask a session/report id for display: "abcdefghijklmnop" -> "abcdef…mnop". */
+export function maskId(id) {
+  const s = String(id ?? '');
+  if (!s) return '–';
+  if (s.length <= 10) return '•••';
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+
+/** Client-side access filter for report rows: 'all' | 'granted' | 'denied'. */
+export function filterReports(items, filter) {
+  const list = Array.isArray(items) ? items : [];
+  if (filter === 'granted' || filter === 'denied') return list.filter((r) => r && r.access === filter);
+  return [...list];
+}
+
 export function formatScore(n) { return typeof n === 'number' && Number.isFinite(n) ? n.toFixed(1) : '–'; }
 export function formatPercent01(n) { return typeof n === 'number' && Number.isFinite(n) ? `${Math.round(n * 100)}%` : '–'; }
 export function countTemplates(templates) {
