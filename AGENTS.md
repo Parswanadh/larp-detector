@@ -14,10 +14,20 @@ Read `PRD.md` and `contracts/` first. This file is the single source of truth fo
 ## 2. Ownership
 | Path | Owner |
 |---|---|
-| `server/index.js`, `server/db.js`, `server/auth.js`, `server/static.js`, `server/rules/**`, `test/rules-api.test.js` | `rules-api` agent |
-| `admin/**` | `admin-ui` agent |
-| `server/live/**`, `server/scoring/**`, `web/**` (participant recorder), `server/notes/**` | reserved for later phases (see PRD §11) |
+| `server/lib/**` | `ai-client` |
+| `server/media/**` | `media` |
+| `server/claims/**` | `claims` |
+| `server/scoring/**` | `scoring` |
+| `server/game/**`, `server/index.js`, `server/db.js`, `server/auth.js`, `server/static.js`, `server/rules/**`, `test/**` | `game` |
+| `admin/**` | `admin-ui2` |
+| `mock/**`, `docs/**`, `README.md` | `mock-docs` |
+| `scripts/**`, `web/play/**` | `e2e` |
+| `ops/**` | `ops` |
 | `status/<agent>.md` | that agent only |
+
+Interfaces between modules are fixed in `contracts/internal.md` and `contracts/game-api.md`. Code against them with fakes; do not wait for siblings. The integrator merges all branches and runs end-to-end.
+
+**Time box:** every agent has a hard wall-clock deadline given in its prompt. Commit + push + open the PR **before** it, even if incomplete (mark gaps in the status file).
 
 ## 3. Status notes (context engineering)
 - Each agent keeps `status/<agent>.md` with sections: **Goal · Done · In progress · Decisions (and why) · Requests to others · Next**. Update it after each meaningful step and **always as the last action** of its run.

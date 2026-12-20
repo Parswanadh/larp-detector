@@ -71,14 +71,14 @@ The backend is being built separately by another teammate. Do not implement mult
 
 ### 6. Backend integration boundary (**[R2]** proposed contract — confirm with backend developer)
 
-Base URL is provided by the backend team (a Cloudflare tunnel / domain). JSON unless stated. Public game routes need no admin token. A formal `contracts/game-api.md` will be added to the repo once this is confirmed.
+Base URL is provided by the backend team (a Cloudflare tunnel / domain). JSON unless stated. Public game routes need no admin token. Clips are sent as the raw request body (not multipart); the exact contract is `contracts/game-api.md`. A formal `contracts/game-api.md` will be added to the repo once this is confirmed.
 
 | Call | Purpose | Response |
 | --- | --- | --- |
 | `GET /api/scenarios/random` | Fetch a scenario with its fixed script | `{ scenario_id, name, mission, character_card?, script: { intro, ask_topic, thinking, judging_lines[] } }` |
 | `POST /api/sessions` `{scenario_id}` | Start a session | `201 { session_id }` |
-| `POST /api/sessions/:id/topic` multipart `clip` (audio or video+audio) | Backend transcribes the topic answer | `{ topic, bouncer_line }` — `topic` is a short phrase (≤ 60 chars), `bouncer_line` is the filled-in "start LARPing about {topic}" line. Target ≤ 3 s |
-| `POST /api/sessions/:id/submit` multipart `clip` | Submit the LARP clip for judging | `202 { status: "processing" }` |
+| `POST /api/sessions/:id/topic` **raw body** = the recorded clip (`fetch(url,{method:'POST',headers:{'Content-Type':blob.type},body:blob})`) | Backend transcribes the topic answer | `{ topic, bouncer_line }` — `topic` is a short phrase (≤ 60 chars), `bouncer_line` is the filled-in "start LARPing about {topic}" line. Target ≤ 3 s |
+| `POST /api/sessions/:id/submit` **raw body** = the LARP clip, same as above | Submit the LARP clip for judging | `202 { status: "processing" }` |
 | `GET /api/sessions/:id/result` | Poll every ~1 s until done | `{ status: "processing" }` or `{ status: "done", access: "granted"\|"denied", review_line, highlights?: string[] }` or `{ status: "error", message }` |
 | `DELETE /api/sessions/:id` | Discard everything for this session | `204` |
 
