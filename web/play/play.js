@@ -13,7 +13,30 @@ const els = {
   highlights: $('highlights'), preview: $('preview'), timer: $('timer'),
   btnStart: $('btnStart'), btnTopic: $('btnTopic'), btnLarp: $('btnLarp'),
   btnFinish: $('btnFinish'), btnDiscard: $('btnDiscard'),
+  voiceOn: $('voiceOn'), cam: document.querySelector('.cam'),
 };
+
+// ---- Bouncer voice: the browser's built-in speech synthesis (no backend, no cost).
+function speak(text) {
+  if (!text || !els.voiceOn.checked || !('speechSynthesis' in window)) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(String(text));
+      const voices = window.speechSynthesis.getVoices();
+      const v = voices.find((x) => /^en[-_](GB|US)/i.test(x.lang) && /male|daniel|google uk english male|alex/i.test(x.name))
+        || voices.find((x) => /^en/i.test(x.lang));
+      if (v) u.voice = v;
+      u.rate = 0.95; u.pitch = 0.75;
+      u.onend = () => resolve();
+      u.onerror = () => resolve();
+      window.speechSynthesis.speak(u);
+      setTimeout(resolve, 20000); // never block the game on speech
+    } catch { resolve(); }
+  });
+}
+function stopSpeaking() { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } }
+els.voiceOn.addEventListener('change', () => { if (!els.voiceOn.checked) stopSpeaking(); });
 
 const apiBase = (new URLSearchParams(location.search).get('api') || '').replace(/\/$/, '');
 let scenario = null;
@@ -52,9 +75,11 @@ function stopTracks() {
     currentStream = null;
   }
   els.preview.srcObject = null;
+  els.cam.classList.remove('live', 'rec');
 }
 
 async function acquireStream() {
+  if (currentStream && currentStream.getTracks().some((t) => t.readyState === 'live')) return currentStream;
   stopTracks();
   const stream = await navigator.mediaDevices.getUserMedia({
     video: true,
@@ -62,6 +87,7 @@ async function acquireStream() {
   });
   currentStream = stream;
   els.preview.srcObject = stream;
+  els.cam.classList.add('live');
   return stream;
 }
 
@@ -84,17 +110,19 @@ function recordClip(kind, maxMs) {
     recordStartedAt = Date.now();
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.onerror = () => { stopTracks(); reject(new Error('Recording failed')); };
+    rec.onerror = () => { els.cam.classList.remove('rec'); reject(new Error('Recording failed')); };
     rec.onstop = () => {
       clearInterval(recordTimer);
       els.timer.textContent = '';
       const type = rec.mimeType || mime || 'video/webm';
       const blob = new Blob(chunks, { type });
-      stopTracks(); // stop media tracks after each clip
+      els.cam.classList.remove('rec'); // camera stays on until the encounter ends
       recorder = null;
       recordingKind = null;
       resolve(blob);
     };
+    stopSpeaking(); // don't let the bouncer voice leak into the mic
+    els.cam.classList.add('rec');
     rec.start(250);
     setStatus(kind === 'topic' ? 'Recording topic… click Finish when done.' : 'Recording your LARP… click Finish when done.');
     setButtons({ finish: true, discard: !!sessionId });
@@ -138,8 +166,7 @@ async function loadScenario() {
 async function startEncounter() {
   try {
     setStatus('Requesting camera and microphone…');
-    await acquireStream(); // permission request + preview
-    stopTracks(); // tracks are (re)acquired per clip and stopped after each
+    await acquireStream(); // permission request + live preview (stays on during the encounter)
     setStatus('Creating session…');
     const r = await fetchJson('/api/sessions', {
       method: 'POST',
@@ -154,8 +181,9 @@ async function startEncounter() {
     els.bouncerLine.textContent = '';
     els.topicReturned.textContent = '';
     els.judging.textContent = '';
-    setStatus('Ready. Record your topic answer.');
+    setStatus('Ready. Click "Record topic answer", say your topic, then click Finish.');
     setButtons({ topic: true, discard: true });
+    speak([scenario?.script?.intro, scenario?.script?.ask_topic].filter(Boolean).join(' '));
   } catch (err) {
     setStatus(`Could not start: ${err.message}`);
     stopTracks();
@@ -181,8 +209,9 @@ async function recordTopic() {
     }
     els.topicReturned.textContent = `Topic: ${r.json.topic}`;
     els.bouncerLine.textContent = r.json.bouncer_line;
-    setStatus('Now record your LARP.');
+    setStatus('Now click "Record LARP", bluff your way in, then click Finish.');
     setButtons({ larp: true, discard: true });
+    speak(r.json.bouncer_line);
   } catch (err) {
     setStatus(`Topic recording failed: ${err.message}`);
     setButtons({ topic: true, discard: true });
@@ -234,7 +263,9 @@ async function recordLarpAndSubmit() {
       els.highlights.appendChild(li);
     }
     setStatus('Done. You can discard this session or start again.');
+    stopTracks();
     setButtons({ start: true, discard: true });
+    speak(`${els.access.textContent}. ${result.review_line || ''}`);
   } catch (err) {
     setStatus(`Failed: ${err.message}`);
     setButtons({ larp: true, discard: true });
@@ -242,6 +273,7 @@ async function recordLarpAndSubmit() {
 }
 
 async function discard() {
+  stopSpeaking();
   stopRecording();
   stopTracks();
   if (sessionId) {

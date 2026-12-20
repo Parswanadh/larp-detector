@@ -28,3 +28,11 @@ button:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
 #access { font-size: 1.3rem; }
 #highlights li { margin: .25rem 0; }
 #status { color: #ffd166; }
+
+.voice { display: inline-block; margin: .5rem 0; color: #b8abcc; }
+.cam { position: relative; width: 100%; max-width: 480px; margin-top: .75rem; }
+.cam #preview { margin-top: 0; display: block; transform: scaleX(-1); }
+.camhint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  text-align: center; padding: 1rem; margin: 0; color: #b8abcc; pointer-events: none; }
+.cam.live .camhint { display: none; }
+.cam.rec #preview { outline: 3px solid #ff4d6d; }
