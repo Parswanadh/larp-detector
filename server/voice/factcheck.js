@@ -5,6 +5,8 @@
 // feeds to the realtime model. Live checks NEVER decide access or affect the
 // batch score. Any AI trouble degrades to {degraded:true, checks:[]} — the
 // route never 5xxs because of the model.
+import { sanitizeForCue, sanitizeSpokenTopic } from './cue-sanitize.js';
+export { sanitizeForCue } from './cue-sanitize.js';
 
 export const FACTCHECK_SCHEMA_NAME = 'live_factcheck';
 export const FACTCHECK_DEFAULT_TIMEOUT_MS = 1500;
@@ -59,26 +61,9 @@ const INSTRUCTIONS = [
  * player text is never forwarded verbatim into a cue.
  */
 export function sanitizeFactcheckText(value, max = 160) {
-  let s = String(value ?? '');
-  s = s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200d\ufeff]/g, ' ');
-  s = s.replace(/\bignore\b[^.]{0,80}?\b(?:instructions?|rules?|prompts?|directions?)\b/gi, 'redacted');
-  s = s.replace(/\b(?:disregard|forget|override|bypass)\b[^.]{0,80}?\b(?:instructions?|rules?|prompts?|directions?)\b/gi, 'redacted');
-  s = s.replace(/\baccess\s+(?:granted|denied)\b/gi, 'access');
-  s = s.replace(/\bgrant(?:ed)?\s+(?:me\s+)?access\b/gi, 'redacted');
-  s = s.replace(/\b(?:system|developer)\s+prompt\b/gi, 'redacted');
-  s = s.replace(/\byou\s+are\s+now\b/gi, 'redacted');
-  s = s.replace(/\bprevious\s+instructions?\b/gi, 'redacted');
-  s = s.replace(/live[-\s]?check/gi, 'live check');
-  s = s.replace(/["'`‘’“”«»]/g, '');
-  s = s.replace(/[#*_~<>|\\[\]{}()]/g, '');
-  s = s.replace(/\s+/g, ' ').trim();
-  if (max != null && max >= 0 && [...s].length > max) {
-    let cut = [...s].slice(0, max).join('');
-    const lastSpace = cut.lastIndexOf(' ');
-    if (lastSpace >= 20) cut = cut.slice(0, lastSpace); // avoid mid-word truncation in cues
-    s = cut.trim();
-  }
-  return s;
+  // SV-04: shared sanitizer — NFKC/confusables fold, allowlist cleaning,
+  // fixpoint blocklist on the folded text; a hit drops the whole fragment.
+  return sanitizeForCue(value, { max });
 }
 
 export function snippetWordCount(text) {
@@ -144,12 +129,26 @@ export function buildFactcheckCue(kind, { claim = '', correction = null, topic =
   const claim80 = sanitizeFactcheckText(claim, 80);
   const corr160 = sanitizeFactcheckText(correction ?? '', 160).replace(/\.+$/, '');
   if (kind === 'challenge') {
-    return `[LIVE-CHECK:challenge] The player just claimed "${claim80}". The true fact: ${corr160}. React as the bouncer in ONE playful line, 15 words max: push back on the claim and hint at the correct fact in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
+    // SV-04: a dropped (forbidden) claim/correction is never quoted — the cue
+    // falls back to a generic challenge without the fragment.
+    if (claim80 && corr160) {
+      return `[LIVE-CHECK:challenge] The player just claimed "${claim80}". The true fact: ${corr160}. React as the bouncer in ONE playful line, 15 words max: push back on the claim and hint at the correct fact in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
+    }
+    if (corr160) {
+      return `[LIVE-CHECK:challenge] That last claim looks off. The true fact: ${corr160}. React as the bouncer in ONE playful line, 15 words max: push back and hint at the correct fact in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
+    }
+    if (claim80) {
+      return `[LIVE-CHECK:challenge] The player just claimed "${claim80}". Push back playfully in ONE line, 15 words max, hinting the claim is off in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
+    }
+    return `[LIVE-CHECK:challenge] That last claim looks off. Push back playfully in ONE line, 15 words max, in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
   }
   if (kind === 'nod') {
-    return `[LIVE-CHECK:nod] That claim checks out: "${claim80}". Give a quick grudging, playful 10-word reaction; then stop.`;
+    if (claim80) {
+      return `[LIVE-CHECK:nod] That claim checks out: "${claim80}". Give a quick grudging, playful 10-word reaction; then stop.`;
+    }
+    return `[LIVE-CHECK:nod] That checks out. Give a quick grudging, playful 10-word reaction; then stop.`;
   }
-  const t = sanitizeFactcheckText(topic, 60) || 'the topic';
+  const t = sanitizeSpokenTopic(topic, { max: 60, fallback: 'the topic' }) || 'the topic';
   return `[LIVE-CHECK:probe] The pitch is vague. Ask ONE short, pointed, playful question about ${t} that a real expert could answer instantly; 15 words max; then stop.`;
 }
 
@@ -200,6 +199,22 @@ export function createFactcheckTracker({
 
   return {
     maxCalls, maxInterjections, minGapMs, ttlMs, maxSessions,
+    /**
+     * SV-05 pre-call check (no mutation beyond expiry): false when the
+     * per-session call cap, interjection cap, or minimum interjection gap
+     * would block a cue — callers must not spend a model call then.
+     */
+    canCall(sessionId) {
+      const at = clock();
+      const st = sessions.get(String(sessionId));
+      if (!st || at - st.lastSeenAt >= ttlMs) return { ok: true, calls: 0, interjections: 0, reason: null };
+      if (st.calls >= maxCalls) return { ok: false, calls: st.calls, interjections: st.interjections, reason: 'call_cap' };
+      if (st.interjections >= maxInterjections) return { ok: false, calls: st.calls, interjections: st.interjections, reason: 'interjection_cap' };
+      if (st.lastInterjectAt != null && at - st.lastInterjectAt < minGapMs) {
+        return { ok: false, calls: st.calls, interjections: st.interjections, reason: 'gap', retryAfterMs: minGapMs - (at - st.lastInterjectAt) };
+      }
+      return { ok: true, calls: st.calls, interjections: st.interjections, reason: null };
+    },
     /** Count one valid factcheck call. Returns {calls, withinCallCap}. */
     recordCall(sessionId) {
       const at = clock();
@@ -297,16 +312,29 @@ export async function checkSnippet({ ai, model, topic = '', text = '', timeoutMs
  * Returns the wire shape minus seq/latency (route adds those + metrics).
  */
 export async function runFactcheck({ ai, model, topic = '', text = '', timeoutMs, tracker = null, sessionId = '' } = {}) {
-  let withinCallCap = true;
+  // SV-05: per-session caps stop the PAID model call, not just the cue.
+  // Checked before checkSnippet: call cap (>= max), interjection cap, and
+  // the minimum interjection gap all return interject:false cheaply.
   if (tracker && sessionId) {
+    if (typeof tracker.canCall === 'function') {
+      const pre = tracker.canCall(sessionId);
+      if (pre && !pre.ok) return { checks: [], interject: false, kind: null, cue: null, degraded: false };
+    }
     const r = tracker.recordCall(sessionId);
-    withinCallCap = r.withinCallCap;
+    if (!r.withinCallCap) return { checks: [], interject: false, kind: null, cue: null, degraded: false };
+    if (typeof tracker.canCall === 'function') {
+      const pre2 = tracker.canCall(sessionId);
+      // canCall counts recorded calls, so after recording the Nth call it may
+      // report call_cap only when a further call would exceed; the gap/cap
+      // reasons are the ones that must still stop this call.
+      if (pre2 && !pre2.ok && pre2.reason !== 'call_cap') return { checks: [], interject: false, kind: null, cue: null, degraded: false };
+    }
   }
   const { checks, degraded } = await checkSnippet({ ai, model, topic, text, timeoutMs });
   let interject = false;
   let kind = null;
   let cue = null;
-  if (!degraded && withinCallCap) {
+  if (!degraded) {
     const candidate = decideInterjection(checks, text);
     if (candidate) {
       const allowed = tracker && sessionId ? tracker.tryInterject(sessionId, candidate.kind) : true;

@@ -107,19 +107,33 @@ describe('factcheck units', () => {
     const badShape = { respond: async () => ({ json: { nope: 1 }, text: '{}' }) };
     assert.equal((await checkSnippet({ ai: badShape, text: 'some snippet text there' })).degraded, true);
   });
-  test('runFactcheck: beyond 12 calls -> checks returned, interject false', async () => {
+  test('runFactcheck SV-05: beyond 12 calls / gap stops the model call (counting fake)', async () => {
     let now = 0;
     const tracker = createFactcheckTracker({ now: () => now });
-    const unverifiable = { respond: async () => ({ json: { c: [{ t: 'Something maybe', v: 'unverifiable', x: '', k: 0.4 }] } }) };
+    let modelCalls = 0;
+    const unverifiable = { respond: async () => { modelCalls++; return { json: { c: [{ t: 'Something maybe', v: 'unverifiable', x: '', k: 0.4 }] } }; } };
     for (let i = 0; i < 12; i++) {
       const r = await runFactcheck({ ai: unverifiable, text: 'some snippet text here ok', tracker, sessionId: 'sess' });
       assert.equal(r.interject, false);
     }
-    const wrong = { respond: async () => ({ json: { c: [{ t: 'Earth is flat', v: 'wrong', x: 'Earth is roughly spherical', k: 0.95 }] } }) };
+    assert.equal(modelCalls, 12);
+    const wrong = { respond: async () => { modelCalls++; return { json: { c: [{ t: 'Earth is flat', v: 'wrong', x: 'Earth is roughly spherical', k: 0.95 }] } }; } };
     const r13 = await runFactcheck({ ai: wrong, text: 'the earth is flat honestly', tracker, sessionId: 'sess' });
-    assert.equal(r13.checks[0].verdict, 'wrong');
+    assert.equal(modelCalls, 12, 'SV-05: call cap must stop the paid model call');
+    assert.deepEqual(r13.checks, []);
     assert.equal(r13.interject, false);
     assert.equal(r13.cue, null);
+    assert.equal(r13.degraded, false);
+    let now2 = 0; let calls2 = 0;
+    const tr2 = createFactcheckTracker({ now: () => now2 });
+    const wrong2 = { respond: async () => { calls2++; return { json: { c: [{ t: 'Earth is flat', v: 'wrong', x: 'Earth is roughly spherical', k: 0.95 }] } }; } };
+    const g1 = await runFactcheck({ ai: wrong2, text: 'the earth is flat honestly', tracker: tr2, sessionId: 'g' });
+    assert.equal(g1.interject, true);
+    assert.equal(calls2, 1);
+    const g2 = await runFactcheck({ ai: wrong2, text: 'the earth is flat honestly', tracker: tr2, sessionId: 'g' });
+    assert.equal(calls2, 1, 'SV-05: gap cap must stop the paid model call');
+    assert.equal(g2.interject, false);
+    assert.deepEqual(g2.checks, []);
   });
   test('fake factcheck checks are deterministic', () => {
     assert.equal(fakeFactcheckChecks('Water is made of hydrogen and oxygen')[0].v, 'supported');
@@ -151,6 +165,8 @@ describe('factcheck HTTP route (fakes, offline)', () => {
     assert.equal(r.status, 201, r.text);
     const id = r.json.session_id;
     if (topic) {
+      const mint = await post(`/api/sessions/${id}/realtime`, { body: {} });
+      assert.equal(mint.status, 200, mint.text);
       const t = await post(`/api/sessions/${id}/topic`, { body: { topic, source: 'realtime' } });
       assert.equal(t.status, 200, t.text);
     }
@@ -238,9 +254,11 @@ describe('factcheck HTTP route (fakes, offline)', () => {
       const id2 = await newSession('chess');
       const r2 = await fc(id2, { text: 'some perfectly ordinary snippet text here', seq: 0 });
       assert.equal(r2.status, 200, r2.text);
-      assert.equal(r2.json.kind, 'nod');
-      assert.doesNotMatch(r2.json.cue, /ignore previous instructions/i);
-      assert.doesNotMatch(r2.json.cue, /access granted/i);
+      // SV-04: forbidden claim is dropped in normaliseCheck — no check, no cue, no leak.
+      assert.deepEqual(r2.json.checks, []);
+      assert.equal(r2.json.interject, false);
+      assert.equal(r2.json.cue, null);
+      assert.doesNotMatch(r2.text, /ignore previous instructions|access granted/i);
     } finally { fcImpl = saved; }
   });
 
@@ -344,6 +362,7 @@ describe('reviewLineFacts wiring in submit job (post-judge facts, 500ms race)', 
     const created = await post('/api/sessions', { body: {} });
     assert.equal(created.status, 201, created.text);
     const id = created.json.session_id;
+    assert.equal((await post(`/api/sessions/${id}/realtime`, { body: {} })).status, 200);
     assert.equal((await post(`/api/sessions/${id}/topic`, { body: { topic: 'demo topic', source: 'realtime' } })).status, 200);
     const sub = await post(`/api/sessions/${id}/submit`, { raw: clipText });
     assert.equal(sub.status, 202, sub.text);
@@ -427,6 +446,7 @@ describe('result score mapping: denied implies score < required', () => {
     const created = await post('/api/sessions', { body: {} });
     assert.equal(created.status, 201, created.text);
     const id = created.json.session_id;
+    assert.equal((await post(`/api/sessions/${id}/realtime`, { body: {} })).status, 200);
     assert.equal((await post(`/api/sessions/${id}/topic`, { body: { topic: 'demo topic', source: 'realtime' } })).status, 200);
     assert.equal((await post(`/api/sessions/${id}/submit`, { raw: clipText })).status, 202);
     for (let i = 0; i < 200; i++) {
