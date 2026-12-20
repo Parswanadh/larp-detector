@@ -1,0 +1,16 @@
+{
+  "meta": { "base": "http://127.0.0.1:8787", "timestamp": "2026-12-20T00:00:00Z", "gitCommit": "sample", "serverCommit": "n/a" },
+  "checks": [
+    { "section": "INFRA", "id": "infra.health", "name": "Health endpoint", "expected": "GET /api/health → 200", "status": "PASS", "actual": "HTTP 200 {\"ok\":true}", "durationMs": 15, "provenance": "measured", "detail": {} },
+    { "section": "GAME API", "id": "game.expert-verdict", "name": "Expert pitch → verdict", "expected": "granted with score", "status": "PASS", "actual": "access=granted score=74/50", "durationMs": 9000, "provenance": "measured", "detail": { "transcript": "Sample fixture — regenerate with --from-json." } },
+    { "section": "REALTIME", "id": "realtime.mint", "name": "Realtime mint", "expected": "200", "status": "SKIP", "actual": "503 realtime_unavailable (sample)", "durationMs": null, "provenance": "not run", "detail": {} }
+  ],
+  "gallery": [],
+  "cases": [
+    { "clip": "Expert pitch (video clip)", "expected": "granted (expert pitch)", "actual": "granted", "score": 74, "required": 50, "met": true, "note": "Sample fixture only." }
+  ],
+  "waterfall": [ { "label": "Submit→verdict text", "ms": 9000 } ],
+  "latency": [ { "step": "verdict_text_ms", "measuredMs": 9000, "budgetP50": 7000, "budgetP90": 11000 } ],
+  "notVerified": ["Sample fixture list."],
+  "extra": {}
+}
