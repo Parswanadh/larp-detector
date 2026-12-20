@@ -25,7 +25,8 @@ export function sanitizeTopic(s) {
   t = t.replace(/[#*_~<>|\\[\]{}()]/g, '');
   t = t.replace(/\s+/g, ' ').trim();
   t = t.replace(/^[-\u2022\u00b7\s]+/, '').trim();
-  if (t.length > 60) t = t.slice(0, 60).trimEnd();
+  // Code-point slice so a surrogate pair is never split at the cap (CR-13).
+  if ([...t].length > 60) t = [...t].slice(0, 60).join('').trimEnd();
   return t;
 }
 
@@ -45,9 +46,11 @@ export function pickBand({ bluff_score, verdict, threshold = 50, injection } = {
   if (verdict === 'insufficient_data') return 'too_quiet';
   const score = finiteOr(bluff_score, 0);
   const th = finiteOr(threshold, 50);
-  if (score < 15) return 'granted_strong';
-  if (score < th) return 'granted';
-  if (score >= 75) return 'denied_hard';
+  // CR-02 / PRD §8c: compare against the admin threshold FIRST.
+  // granted iff score < th (granted_strong only if also < 15);
+  // denied iff score >= th (denied_hard only if also >= 75).
+  if (score < th) return score < 15 ? 'granted_strong' : 'granted';
+  if (score >= 75) return 'denied_hard'; // here score >= th already holds
   return 'denied';
 }
 

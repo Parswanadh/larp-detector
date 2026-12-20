@@ -36,6 +36,50 @@ test('pickBand: score edges at 15 / threshold / 75 with threshold 50', () => {
   assert.equal(pickBand({ ...base, bluff_score: 99 }), 'denied_hard');
 });
 
+test('pickBand CR-02: threshold compared FIRST at thresholds 10/15/50/75/99', () => {
+  const band = (bluff_score, threshold) =>
+    pickBand({ bluff_score, verdict: 'suspicious', threshold, injection: { detected: false } });
+  // threshold 10: score 12 >= 10 denied (not granted_strong); 9.9 <10 and <15 strong
+  assert.equal(band(9.9, 10), 'granted_strong');
+  assert.equal(band(10, 10), 'denied');
+  assert.equal(band(12, 10), 'denied');
+  assert.equal(band(14.9, 10), 'denied');
+  // threshold 15: 14.9 <15 & <15 strong; 15 >=15 denied
+  assert.equal(band(14.9, 15), 'granted_strong');
+  assert.equal(band(15, 15), 'denied');
+  assert.equal(band(5, 15), 'granted_strong');
+  // threshold 50: existing edges
+  assert.equal(band(14.9, 50), 'granted_strong');
+  assert.equal(band(15, 50), 'granted');
+  assert.equal(band(49.9, 50), 'granted');
+  assert.equal(band(50, 50), 'denied');
+  assert.equal(band(75, 50), 'denied_hard');
+  // threshold 75: 74.9 < 75 granted; 75 denied_hard
+  assert.equal(band(74.9, 75), 'granted');
+  assert.equal(band(75, 75), 'denied_hard');
+  assert.equal(band(10, 75), 'granted_strong');
+  assert.equal(band(20, 75), 'granted');
+  // threshold 99: even 80 is granted (80 < 99); 75..98 granted, not denied_hard;
+  // 99 denied_hard (>=75 and >= threshold)
+  assert.equal(band(80, 99), 'granted');
+  assert.equal(band(98.9, 99), 'granted');
+  assert.equal(band(99, 99), 'denied_hard');
+  assert.equal(band(10, 99), 'granted_strong');
+  assert.equal(band(20, 99), 'granted');
+  // decide() access mirrors band at threshold 10 (qa CR-02 case)
+  const d = decide({ bluff_score: 12, verdict: 'mixed', threshold: 10, topic: 'chess', injection: false, sessionId: 's' });
+  assert.equal(d.access, 'denied');
+  assert.equal(d.band, 'denied');
+  const g = decide({ bluff_score: 80, verdict: 'likely_larping', threshold: 99, topic: 'chess', injection: false, sessionId: 's' });
+  assert.equal(g.access, 'granted');
+  assert.equal(g.band, 'granted');
+});
+
+test('sanitizeTopic: does not split a surrogate pair at the cap (CR-13 decide part)', () => {
+  const s = sanitizeTopic('x'.repeat(59) + '😀😀😀');
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s), false);
+});
+
 test('pickBand: injection and insufficient_data take precedence', () => {
   assert.equal(
     pickBand({ bluff_score: 5, verdict: 'credible', threshold: 50, injection: { detected: true, matches: ['x'] } }),
