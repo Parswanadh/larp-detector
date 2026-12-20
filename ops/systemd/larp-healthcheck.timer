@@ -1,0 +1,15 @@
+# larp-detector healthcheck timer — systemd USER unit (template).
+# Rendered by ops/install-autostart.sh: @REPO_ROOT@ is replaced with the
+# absolute path of the current checkout. Do not install this file directly.
+[Unit]
+Description=Run larp-detector healthcheck every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=10s
+Persistent=true
+Unit=larp-healthcheck.service
+
+[Install]
+WantedBy=timers.target
