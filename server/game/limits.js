@@ -1,11 +1,21 @@
-// In-memory per-IP rate limiter (fixed window) for public routes.
+// In-memory per-IP rate limiter (sliding-window log, CR-12) for public routes.
+// Stores only ACCEPTED hit timestamps per key, so a bucket holds at most
+// `limit` entries and rejected floods cannot grow memory. A hit stays in
+// the window while now - ts <= windowMs (so any windowMs-wide span, inclusive
+// of both ends, holds at most `limit` accepts — no 2x boundary burst, CR-12).
 const MAX_BUCKETS = 10_000;
 export class RateLimiter {
   constructor({ limit = 120, windowMs = 60_000 } = {}) {
     this.limit = limit; this.windowMs = windowMs;
-    this.buckets = new Map(); // key -> {start, count}
+    this.buckets = new Map(); // key -> {times: number[]} accepted timestamps, ascending
     this.timer = null;
     this._lastPrune = 0;
+  }
+  _dropOld(b, now) {
+    const cutoff = now - this.windowMs;
+    let i = 0;
+    while (i < b.times.length && b.times[i] < cutoff) i += 1;
+    if (i) b.times.splice(0, i);
   }
   check(key, now = Date.now()) {
     // Full-map prune at most once/second (a scan per request is O(n) amplifier
@@ -20,18 +30,21 @@ export class RateLimiter {
       }
     }
     let b = this.buckets.get(key);
-    if (!b || now - b.start >= this.windowMs) {
-      b = { start: now, count: 0 }; this.buckets.set(key, b);
+    if (!b) { b = { times: [] }; this.buckets.set(key, b); }
+    this._dropOld(b, now);
+    if (b.times.length >= this.limit) {
+      const oldest = b.times[0];
+      const waitMs = oldest === undefined ? this.windowMs : oldest + this.windowMs - now;
+      return { ok: false, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) };
     }
-    b.count += 1;
-    if (b.count > this.limit) {
-      const retryAfter = Math.max(1, Math.ceil((b.start + this.windowMs - now) / 1000));
-      return { ok: false, retryAfter };
-    }
+    b.times.push(now);
     return { ok: true, retryAfter: 0 };
   }
   prune(now = Date.now()) {
-    for (const [k, b] of this.buckets) if (now - b.start >= this.windowMs) this.buckets.delete(k);
+    for (const [k, b] of this.buckets) {
+      this._dropOld(b, now);
+      if (!b.times.length) this.buckets.delete(k);
+    }
   }
   start(intervalMs = 60_000) {
     this.stop();

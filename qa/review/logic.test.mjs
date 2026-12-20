@@ -80,7 +80,7 @@ test('rate limiter: limit + retryAfter within a window (correct today)', () => {
   assert.equal(rl.check('ip', t0 + 300).ok, false);
 });
 
-test('rate limiter: no 2x burst across a fixed-window boundary (CR-12)', { todo: 'CR-12 STILL OPEN: server/game/limits.js:23-27 fixed window resets count at window boundary, allowing 2*limit straddling it (still fails 2026 fix wave)' }, () => {
+test('rate limiter: no 2x burst across a fixed-window boundary (CR-12)', () => { // fixed: sliding-window log in server/game/limits.js
   const rl = new RateLimiter({ limit: 3, windowMs: 1000 });
   const t0 = 1_000_000;
   const accepted = [];
