@@ -59,8 +59,8 @@ function normaliseVerdict(json) {
   return {
     verdict: json.verdict,
     confidence: clamp01(json.confidence),
-    correction: truncateWords(typeof json.correction === 'string' ? json.correction : '', 15),
-    rationale: truncateWords(typeof json.rationale === 'string' ? json.rationale : '', 20),
+    correction: truncateWords(typeof json.correction === 'string' ? json.correction : '', 12),
+    rationale: truncateWords(typeof json.rationale === 'string' ? json.rationale : '', 15),
   };
 }
 
@@ -90,7 +90,7 @@ function downgradeIfNoCorrection(v) {
  *          concurrency?:number, models?:{fast?:string, strong?:string}}} opts
  */
 export async function verifyClaims({
-  ai, transcript, topic = '', scenarioCard = null, concurrency = 6, models,
+  ai, transcript, topic = '', scenarioCard = null, concurrency = 12, models,
   characterCard = null, scenario_card = null, scenario = null, // tolerated aliases
 } = {}) {
   const card = scenarioCard ?? characterCard ?? scenario_card ?? scenario?.character_card ?? scenario ?? null;
@@ -233,15 +233,30 @@ export async function verifyClaims({
       return c.confidence < threshold;
     });
   if (toEscalate.length > 0) {
-    await Promise.all(toEscalate.map(({ i }) => limit(async () => {
+    // Hard deadline: escalation is a precision second opinion, never worth
+    // blocking the verdict. Past the deadline the fast verdict stands
+    // (escalated:false) and late completions must not mutate the result.
+    const escMs = Number(process.env.CLAIMS_ESCALATE_TIMEOUT_MS);
+    const deadlineMs = Number.isFinite(escMs) && escMs > 0 ? escMs : 4000;
+    let expired = false;
+    let timer = null;
+    const escP = Promise.all(toEscalate.map(({ i }) => limit(async () => {
       const parts = partsList[i];
       try {
         const v = await verifyOne(parts, modelStrong, true);
-        checks[i] = { ...checks[i], ...v, model: modelStrong, escalated: true };
+        if (!expired) checks[i] = { ...checks[i], ...v, model: modelStrong, escalated: true };
       } catch {
         // keep original verdict; escalated stays false
       }
     })));
+    try {
+      await Promise.race([
+        escP,
+        new Promise((resolve) => { timer = setTimeout(() => { expired = true; resolve(); }, deadlineMs); }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   timings_ms.escalate = Date.now() - escalateStart;
 

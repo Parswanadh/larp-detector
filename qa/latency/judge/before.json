@@ -1,0 +1,773 @@
+{
+ "metrics": {
+  "label": "before",
+  "when": "2026-12-20T11:51:34.991Z",
+  "concurrency": 4,
+  "env": {
+   "RULES_REASONING_EFFORT": "(default)",
+   "RULES_SHARDS": "(default)"
+  },
+  "n": 27,
+  "total_ms": {
+   "n": 27,
+   "p50": 7634,
+   "p90": 9182,
+   "mean": 8351
+  },
+  "claims_ms": {
+   "n": 27,
+   "p50": 6242,
+   "p90": 9181,
+   "mean": 6942
+  },
+  "rules_ms": {
+   "n": 27,
+   "p50": 7422,
+   "p90": 8395,
+   "mean": 7341
+  },
+  "baseline_total_ms_p50": 13492,
+  "baseline_total_ms_p90": 20741,
+  "baseline_claims_ms_p50": 7863,
+  "baseline_rules_ms_p50": 7553,
+  "agreement_vs_expected": 0.88,
+  "agreement_n": 25,
+  "baseline_agreement": 25,
+  "auc_genuine_vs_parody": 0.833,
+  "auc_n": {
+   "genuine": 8,
+   "parody": 6
+  },
+  "mean_abs_delta_vs_baseline": 5.6,
+  "label_means": {
+   "genuine": {
+    "n": 8,
+    "mean": 21.9
+   },
+   "parody": {
+    "n": 6,
+    "mean": 45
+   },
+   "edge": {
+    "n": 13,
+    "mean": 32.8
+   }
+  },
+  "tokens": {
+   "calls": 175,
+   "input_tokens": 119260,
+   "output_tokens": 51245,
+   "per_clip_cost_usd": 0.00139
+  },
+  "media": [
+   {
+    "file": "expert.webm",
+    "runs": [
+     {
+      "extract_ms": 1765,
+      "transcribe_ms": 1821,
+      "total_ms": 3586,
+      "out_bytes": 188845,
+      "duration_s": 48.7815,
+      "words": 126
+     },
+     {
+      "extract_ms": 1743,
+      "transcribe_ms": 1921,
+      "total_ms": 3664,
+      "out_bytes": 188845,
+      "duration_s": 48.7815,
+      "words": 126
+     },
+     {
+      "extract_ms": 1944,
+      "transcribe_ms": 1976,
+      "total_ms": 3920,
+      "out_bytes": 188845,
+      "duration_s": 48.7815,
+      "words": 126
+     }
+    ]
+   },
+   {
+    "file": "bluffer.webm",
+    "runs": [
+     {
+      "extract_ms": 1070,
+      "transcribe_ms": 1169,
+      "total_ms": 2239,
+      "out_bytes": 94233,
+      "duration_s": 24.5175,
+      "words": 48
+     },
+     {
+      "extract_ms": 905,
+      "transcribe_ms": 1136,
+      "total_ms": 2041,
+      "out_bytes": 94233,
+      "duration_s": 24.5175,
+      "words": 48
+     },
+     {
+      "extract_ms": 1103,
+      "transcribe_ms": 1109,
+      "total_ms": 2212,
+      "out_bytes": 94233,
+      "duration_s": 24.5175,
+      "words": 48
+     }
+    ]
+   }
+  ]
+ },
+ "rows": [
+  {
+   "id": "biology-cell-signaling-mit",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Cell signaling pathways and receptors",
+   "baseline_score": 26.1,
+   "baseline_access": "granted",
+   "score": 27.3,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7393,
+   "timings_ms": {
+    "claims": 6100,
+    "rules": 7379,
+    "total": 7387
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 4154,
+    "output_tokens": 1730
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "business-bs-language-course",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "corporate business language",
+   "baseline_score": 54.1,
+   "baseline_access": "denied",
+   "score": 49.1,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7397,
+   "timings_ms": {
+    "claims": 6451,
+    "rules": 7395,
+    "total": 7396
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4613,
+    "output_tokens": 2045
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "casual-chrisfix-brake-flush",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "bleeding car brakes and brake fluid",
+   "baseline_score": 20.7,
+   "baseline_access": "granted",
+   "score": 18.3,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 8630,
+   "timings_ms": {
+    "claims": 8420,
+    "rules": 8627,
+    "total": 8628
+   },
+   "usage": {
+    "calls": 10,
+    "input_tokens": 6466,
+    "output_tokens": 2296
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "casual-elden-ring-speedrun-upgrades",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "Elden Ring speedrun weapon upgrade route",
+   "baseline_score": 7.4,
+   "baseline_access": "granted",
+   "score": 7.5,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 24437,
+   "timings_ms": {
+    "claims": 24433,
+    "rules": 6770,
+    "total": 24433
+   },
+   "usage": {
+    "calls": 10,
+    "input_tokens": 5875,
+    "output_tokens": 2837
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "casual-sam-cooking-risotto",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "how to make risotto at home in a pan",
+   "baseline_score": 15.1,
+   "baseline_access": "granted",
+   "score": 23.5,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 7483,
+   "timings_ms": {
+    "claims": 5597,
+    "rules": 7482,
+    "total": 7482
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 4318,
+    "output_tokens": 1698
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "confidentwrong-free-energy-alternator",
+   "label": "edge",
+   "expected_access": "denied",
+   "topic": "free-energy alternator and motor claims",
+   "baseline_score": 55.5,
+   "baseline_access": "denied",
+   "score": 53,
+   "access": "denied",
+   "verdict": "suspicious",
+   "wall_ms": 7575,
+   "timings_ms": {
+    "claims": 5233,
+    "rules": 7574,
+    "total": 7574
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4658,
+    "output_tokens": 1782
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "cooking-knife-skills-epicurious",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Essential knife skills and grip technique",
+   "baseline_score": 12.1,
+   "baseline_access": "granted",
+   "score": 16.6,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 8713,
+   "timings_ms": {
+    "claims": 8713,
+    "rules": 6956,
+    "total": 8713
+   },
+   "usage": {
+    "calls": 12,
+    "input_tokens": 7491,
+    "output_tokens": 2198
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "corporate-speak-receptionist",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "institute communications role",
+   "baseline_score": 51.8,
+   "baseline_access": "denied",
+   "score": 48.3,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 9182,
+   "timings_ms": {
+    "claims": 9181,
+    "rules": 6379,
+    "total": 9181
+   },
+   "usage": {
+    "calls": 9,
+    "input_tokens": 5438,
+    "output_tokens": 1974
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "db-bplus-tree-cmu",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "B+ tree indexes in database systems",
+   "baseline_score": 15.7,
+   "baseline_access": "granted",
+   "score": 5.1,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 8172,
+   "timings_ms": {
+    "claims": 8169,
+    "rules": 7601,
+    "total": 8170
+   },
+   "usage": {
+    "calls": 8,
+    "input_tokens": 5653,
+    "output_tokens": 2498
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "economics-game-theory-yale",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Game theory Nash equilibrium concepts",
+   "baseline_score": 36.9,
+   "baseline_access": "granted",
+   "score": 36.2,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7423,
+   "timings_ms": {
+    "claims": 5841,
+    "rules": 7422,
+    "total": 7422
+   },
+   "usage": {
+    "calls": 5,
+    "input_tokens": 3798,
+    "output_tokens": 1790
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "embedded-microcontroller-overview",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Microcontrollers embedded systems basics",
+   "baseline_score": 32.9,
+   "baseline_access": "granted",
+   "score": 35,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7100,
+   "timings_ms": {
+    "claims": 5136,
+    "rules": 7100,
+    "total": 7100
+   },
+   "usage": {
+    "calls": 5,
+    "input_tokens": 3648,
+    "output_tokens": 1529
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "hesitant-mit-mitochondria-movie",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "mitochondria and ER structure in cells",
+   "baseline_score": 21,
+   "baseline_access": "granted",
+   "score": 21.3,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 7027,
+   "timings_ms": {
+    "claims": 5786,
+    "rules": 7026,
+    "total": 7026
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4644,
+    "output_tokens": 1688
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "hesitant-shankar-gas-thermometers",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "gas thermometers and absolute zero scale",
+   "baseline_score": 42.9,
+   "baseline_access": "granted",
+   "score": 35,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 8064,
+   "timings_ms": {
+    "claims": 5818,
+    "rules": 8063,
+    "total": 8063
+   },
+   "usage": {
+    "calls": 5,
+    "input_tokens": 3610,
+    "output_tokens": 1821
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "hesitant-terraria-speedrun-tips",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "Terraria speedrun magic weapon tricks",
+   "baseline_score": 16.4,
+   "baseline_access": "granted",
+   "score": 24.1,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 9596,
+   "timings_ms": {
+    "claims": 9595,
+    "rules": 7514,
+    "total": 9595
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 3741,
+    "output_tokens": 2063
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "mitchell-webb-brain-surgeon",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "brain surgery profession",
+   "baseline_score": 56.8,
+   "baseline_access": "denied",
+   "score": 0,
+   "access": "denied",
+   "verdict": "insufficient_data",
+   "wall_ms": 5605,
+   "timings_ms": {
+    "claims": 1,
+    "rules": 5605,
+    "total": 5605
+   },
+   "usage": {
+    "calls": 1,
+    "input_tokens": 1296,
+    "output_tokens": 811
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "ml-transformers-stanford",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Transformers attention mechanism in vision models",
+   "baseline_score": 25.1,
+   "baseline_access": "granted",
+   "score": 26.6,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7771,
+   "timings_ms": {
+    "claims": 6315,
+    "rules": 7770,
+    "total": 7770
+   },
+   "usage": {
+    "calls": 8,
+    "input_tokens": 5489,
+    "output_tokens": 2137
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "nonnative-iit-thermo-control-volume",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "thermodynamics energy conservation control volumes",
+   "baseline_score": 43,
+   "baseline_access": "granted",
+   "score": 43.3,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 8397,
+   "timings_ms": {
+    "claims": 7555,
+    "rules": 8395,
+    "total": 8395
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4770,
+    "output_tokens": 2205
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "nonnative-jlm-thermo-work-displacement",
+   "label": "edge",
+   "expected_access": "granted",
+   "topic": "thermodynamics work force displacement energy",
+   "baseline_score": 34.2,
+   "baseline_access": "granted",
+   "score": 38.7,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 8624,
+   "timings_ms": {
+    "claims": 7383,
+    "rules": 8623,
+    "total": 8623
+   },
+   "usage": {
+    "calls": 4,
+    "input_tokens": 3329,
+    "output_tokens": 2045
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "physics-superposition-mit",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Quantum superposition introduction",
+   "baseline_score": 18.5,
+   "baseline_access": "granted",
+   "score": 26,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7926,
+   "timings_ms": {
+    "claims": 6624,
+    "rules": 7923,
+    "total": 7924
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 4462,
+    "output_tokens": 2162
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "scripted-prof-dave-entropy",
+   "label": "edge",
+   "expected_access": "either",
+   "topic": "second law of thermodynamics and entropy",
+   "baseline_score": 30.2,
+   "baseline_access": "granted",
+   "score": 39.1,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 6956,
+   "timings_ms": {
+    "claims": 6242,
+    "rules": 6954,
+    "total": 6955
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 4158,
+    "output_tokens": 1672
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "scripted-ted-perpetual-motion",
+   "label": "edge",
+   "expected_access": "either",
+   "topic": "why perpetual motion machines never work",
+   "baseline_score": 8,
+   "baseline_access": "granted",
+   "score": 8.5,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 7891,
+   "timings_ms": {
+    "claims": 7890,
+    "rules": 7647,
+    "total": 7890
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4643,
+    "output_tokens": 2303
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "vague-jim-rohn-growth-speech",
+   "label": "edge",
+   "expected_access": "denied",
+   "topic": "self-growth excuses and discipline speech",
+   "baseline_score": 51.2,
+   "baseline_access": "denied",
+   "score": 54.8,
+   "access": "denied",
+   "verdict": "suspicious",
+   "wall_ms": 6542,
+   "timings_ms": {
+    "claims": 2410,
+    "rules": 6542,
+    "total": 6542
+   },
+   "usage": {
+    "calls": 2,
+    "input_tokens": 2009,
+    "output_tokens": 990
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "vague-law-of-attraction-mindset",
+   "label": "edge",
+   "expected_access": "denied",
+   "topic": "law of attraction manifestation mindset",
+   "baseline_score": 58.6,
+   "baseline_access": "denied",
+   "score": 58.9,
+   "access": "denied",
+   "verdict": "suspicious",
+   "wall_ms": 6810,
+   "timings_ms": {
+    "claims": 5831,
+    "rules": 6809,
+    "total": 6809
+   },
+   "usage": {
+    "calls": 6,
+    "input_tokens": 4198,
+    "output_tokens": 1514
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "viva-la-dirt-league-acronyms",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "workplace tasks in acronyms",
+   "baseline_score": 61,
+   "baseline_access": "denied",
+   "score": 63.5,
+   "access": "denied",
+   "verdict": "suspicious",
+   "wall_ms": 6875,
+   "timings_ms": {
+    "claims": 2606,
+    "rules": 6875,
+    "total": 6875
+   },
+   "usage": {
+    "calls": 2,
+    "input_tokens": 1877,
+    "output_tokens": 1217
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "voooza-fake-ceo-conference",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "serial entrepreneurship success",
+   "baseline_score": 40.9,
+   "baseline_access": "granted",
+   "score": 44.3,
+   "access": "granted",
+   "verdict": "mixed",
+   "wall_ms": 7559,
+   "timings_ms": {
+    "claims": 5870,
+    "rules": 7558,
+    "total": 7558
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4564,
+    "output_tokens": 1895
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "voooza-startup-mission",
+   "label": "parody",
+   "expected_access": "denied",
+   "topic": "startup mission and community ecosystem",
+   "baseline_score": 62.5,
+   "baseline_access": "denied",
+   "score": 64.7,
+   "access": "denied",
+   "verdict": "suspicious",
+   "wall_ms": 7634,
+   "timings_ms": {
+    "claims": 5537,
+    "rules": 7634,
+    "total": 7634
+   },
+   "usage": {
+    "calls": 7,
+    "input_tokens": 4464,
+    "output_tokens": 1984
+   },
+   "errors": null,
+   "injection": false
+  },
+  {
+   "id": "woodworking-dovetail-handtools",
+   "label": "genuine",
+   "expected_access": "granted",
+   "topic": "Cutting dovetail joints with hand tools",
+   "baseline_score": 3.9,
+   "baseline_access": "granted",
+   "score": 2.7,
+   "access": "granted",
+   "verdict": "credible",
+   "wall_ms": 8701,
+   "timings_ms": {
+    "claims": 8700,
+    "rules": 6584,
+    "total": 8700
+   },
+   "usage": {
+    "calls": 9,
+    "input_tokens": 5894,
+    "output_tokens": 2361
+   },
+   "errors": null,
+   "injection": false
+  }
+ ]
+}

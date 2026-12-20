@@ -158,3 +158,54 @@ test('scoreRules: custom fast model is honoured', async () => {
   await scoreRules({ ai, transcript: TRANSCRIPT, topic: 'LLMs', rules: RULES, models: { fast: 'custom-fast' } });
   assert.equal(ai.calls[0].model, 'custom-fast');
 });
+
+test('scoreRules: many rules shard into parallel calls, merged in rubric order', async () => {
+  const many = Array.from({ length: 9 }, (_, i) => ({
+    id: `rule-${i}`, name: `Rule ${i}`, signal: 'transcript', weight: 5, prompt: `Prompt ${i}`,
+  }));
+  let inFlight = 0; let maxInFlight = 0;
+  const ai = fakeAi(async (args) => {
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 5));
+    inFlight--;
+    const ids = [...args.instructions.matchAll(/^- (rule-\d+) \(/gm)].map((m) => m[1]);
+    return {
+      json: {
+        summary: `Shard for ${ids[0]}.`,
+        rule_scores: ids.map((id) => entry(id, 0.4, 0.9)),
+      },
+      usage: { input_tokens: 10, output_tokens: 20 },
+      latency_ms: 5, model: 'gpt-6-luna',
+    };
+  });
+  const out = await scoreRules({ ai, transcript: TRANSCRIPT, topic: 'LLMs', rules: many });
+  assert.equal(ai.calls.length, 3, '9 rules -> 3 parallel shards');
+  assert.ok(maxInFlight > 1, 'shards overlapped');
+  assert.deepEqual(out.rule_scores.map((s) => s.rule_id), many.map((r) => r.id));
+  assert.deepEqual(out.usage, { calls: 3, input_tokens: 30, output_tokens: 60 });
+  assert.ok(out.summary.includes('Shard for rule-0'));
+  assert.ok(out.error === undefined, 'no top-level error when all shards succeed');
+});
+
+test('scoreRules: RULES_SHARDS=1 restores the single-call path', async () => {
+  const prev = process.env.RULES_SHARDS;
+  process.env.RULES_SHARDS = '1';
+  try {
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      id: `rule-${i}`, name: `Rule ${i}`, signal: 'transcript', weight: 5, prompt: `Prompt ${i}`,
+    }));
+    const ai = fakeAi(async (args) => {
+      const ids = [...args.instructions.matchAll(/^- (rule-\d+) \(/gm)].map((m) => m[1]);
+      return {
+        json: { summary: 'All.', rule_scores: ids.map((id) => entry(id, 0.1, 0.9)) },
+        usage: { input_tokens: 3, output_tokens: 4 },
+      };
+    });
+    const out = await scoreRules({ ai, transcript: TRANSCRIPT, topic: 'LLMs', rules: many });
+    assert.equal(ai.calls.length, 1);
+    assert.equal(out.rule_scores.length, 9);
+  } finally {
+    if (prev === undefined) delete process.env.RULES_SHARDS;
+    else process.env.RULES_SHARDS = prev;
+  }
+});
