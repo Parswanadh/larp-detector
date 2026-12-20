@@ -1,8 +1,10 @@
 # Game API — frontend integration guide
 
-The authoritative contract is [`contracts/game-api.md`](../contracts/game-api.md). This guide is the
-practical companion: exact flow, a ready-to-copy client, recording recipe, and error handling.
-If this guide and the contract disagree, the contract wins.
+The authoritative contracts are [`contracts/game-api.md`](../contracts/game-api.md) and the machine-readable
+[`contracts/openapi.yaml`](../contracts/openapi.yaml) (OpenAPI 3.1, 18 paths, conformance-tested).
+This guide is the practical companion. Where older prose and the real server disagreed, the
+**real behaviour below wins** (drift list: `status/openapi.md`); if this guide and those contracts
+disagree, the contracts win.
 
 ## Base URL (mock vs real — one switch)
 
@@ -38,23 +40,27 @@ DELETE /api/sessions/:id                        -> 204 (discard; idempotent)
    `ask_topic` for the bouncer lines; rotate `judging_lines` during the judgment animation.
    (The filled “start LARPing about {topic}” line and the review line come from the backend —
    see steps 3 and 5. The frontend never builds them from templates.)
-2. **Session.** `POST /api/sessions` with `{}` or `{"scenario_id": "<id>"}` → `201 {session_id,
+2. **Session.** `POST /api/sessions` with `{}` **or an empty body** (random scenario; JSON is parsed
+    regardless of `Content-Type`) or `{"scenario_id": "<id>"}` → `201 {session_id,
    scenario_id, expires_at}`. Keep `session_id` in memory only. Sessions expire 30 min after
    creation; an unknown/expired id gets `404 not_found`.
 3. **Topic clip.** Record clip 1 (see recipe below), then `POST /api/sessions/:id/topic` with the
    **raw bytes as the body** (not multipart, not JSON): `fetch(url, {method:'POST',
    headers:{'Content-Type': blob.type}, body: blob})`. Response `200 {topic, bouncer_line}` —
-   display `bouncer_line` verbatim as the bouncer's next line. Target ≤ 3 s on the real backend
-   (the mock takes 1.2–2.5 s, or 50 ms with `MOCK_FAST=1`). The topic call may be repeated while
-   the session is in `created`/`topic_done` (it overwrites) — e.g. after a `no_speech` retry.
+   display `bouncer_line` verbatim as the bouncer's next line. Measured ≈ 2.7–3 s warm on the real
+   backend (14–18 s cold first call; mock 1.2–2.5 s, or 50 ms with `MOCK_FAST=1`). The topic call may
+   be repeated while the session is in `created`/`topic_done` (it overwrites) — e.g. after a
+   `no_speech` retry. On a `processing`/`done`/`error` session topic → `409 already_submitted`
+   (submit on an `error` session likewise).
 4. **LARP clip.** Record clip 2, then `POST /api/sessions/:id/submit` the same raw-body way →
    `202 {status:"processing"}`. Show the judgment animation (`script.thinking` /
    `judging_lines`) and start polling.
 5. **Result.** `GET /api/sessions/:id/result` (poll with backoff, see client). Responses:
-   `200 {status:"processing"}` while judging (~6–9 s on the mock; target ≤ 10 s real),
+   `200 {status:"processing"}` while judging (~6–9 s on the mock; measured ≈ 9–12 s real),
+    or — defensively, if a session is `done` but its report row is missing — `200 {status:"processing"}` again,
    `200 {status:"done", access:"granted"|"denied", review_line, highlights[]}` when finished
    (`highlights` has 0–3 short strings), or `200 {status:"error", message}` if judging failed.
-   The response carries `Cache-Control: no-store`. Show `review_line` as the bouncer's verdict;
+   `Cache-Control: no-store` is sent on **all** `/api/*` responses, not only result. Show `review_line` as the bouncer's verdict;
    open/close the doors on `access`.
 6. **Discard / replay.** `DELETE /api/sessions/:id` → `204` always (idempotent). Call it when the
    player discards, closes, or starts a new game from a finished one. It deletes the session and
@@ -176,7 +182,9 @@ Practical notes:
 
 ## Error handling — what the UI should do
 
-Errors use `{"error":"<code>","message":"...","details":[...]}`. The example client throws
+Errors use `{"error":"<code>","message":"...","details":[...]}` — **except 401**, whose body is exactly
+`{"error":"unauthorized"}`. JSON request bodies over 64 KiB on admin routes → `413 payload_too_large`.
+The example client throws
 `GameApiError` with `.code`/`.status` set from that shape; branch on `code`:
 
 | Code | HTTP | Meaning | UI action |
@@ -188,9 +196,11 @@ Errors use `{"error":"<code>","message":"...","details":[...]}`. The example cli
 | `payload_too_large` | 413 | Clip > 25 MiB | Tell the player the clip was too long, return to recording with a shorter cap. (Should not happen at 1 Mbps / 2 min.) |
 | `unsupported_media_type` | 415 | `Content-Type` not in the allowed list | Fallback bug: check the mime fallback chain; retry with `video/webm` blob type. Show a friendly error meanwhile. |
 | `no_speech` | 422 | Topic clip had < 1 intelligible word (mock: < 1 KB) | Re-ask the topic on screen (“didn't catch that — say your topic again”) and let them re-record clip 1. Session is still usable. |
-| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP) | Back off, honour `Retry-After` if present; lookup failures here are a bug — you are polling far too fast. |
+| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP on `scenarios/random` + all `sessions` routes incl. DELETE; **not** `/api/health`, not admin) | Back off, honour `Retry-After`; lookup failures here are a bug — you are polling far too fast. Behind the tunnel the bucket key is `CF-Connecting-IP` (trusted only from loopback). |
 | `gone` | 410 | Session expired and was swept (some paths) | Same as `not_found`: play-again state. |
-| `unauthorized` | 401 | Admin-only route hit without/with wrong token | Frontend bug (public routes need no token). Log and show play-again. |
+| `ai_unavailable` | 503 | AI/deps not configured (topic/submit; clip validated first, then deleted) | "Judging unavailable — try again later"; do not loop-retry uploads. Check health `ai_configured`. |
+| `internal_error` | 500 | Unexpected server error | Play-again state; log status/code (no key/transcript is logged server-side). |
+| `unauthorized` | 401 | Admin-only route hit without/with wrong token. Body is **exactly** `{"error":"unauthorized"}` (no `message`/`details`) + `WWW-Authenticate: Bearer` | Frontend bug (public routes need no token). Log and show play-again. |
 | — (judging) | 200 `{status:"error"}` | Judging failed server-side | Show `message` (“Judging failed, please play again”) with a Replay button. Not an HTTP error — `pollResult` throws it as `judging_failed`. |
 | `poll_timeout` (client) | — | No result within the poll timeout (default 60 s) | Friendly retry state: “still deciding…” with a “check again” (resume polling) and “discard & replay” actions. |
 | `network_error` (client) | — | Fetch failed (offline, tunnel down) | Retry affordance for topic/upload; for polling, keep the judgment animation with a retry. On discard failure, still clear local state. |
@@ -214,16 +224,35 @@ display).
 
 ## CORS
 
-Public routes send `Access-Control-Allow-Origin` from the server's `CORS_ORIGINS` env (comma list)
-or `*` when unset, allow `GET, POST, DELETE, OPTIONS` and `Content-Type` (the mock additionally
-allows its `X-Mock-*` headers), and answer `OPTIONS` with `204`. The frontend does nothing special:
+Public game routes **and** admin game routes (`settings`/`scenarios`/`reports`, incl. `Authorization`)
+answer `OPTIONS` preflight with `204`. Real `Access-Control-Allow-Methods` is
+`GET, POST, PUT, DELETE, OPTIONS` (older docs said without PUT). `/api/rules` and `/api/rubric/*`
+have **no CORS/OPTIONS handling** in `server/rules/routes.js` — call them same-origin or server-side.
+`Access-Control-Allow-Origin` comes from `CORS_ORIGINS` (comma list) or `*` when unset; the mock
+also allows its `X-Mock-*` headers. The frontend does nothing special:
 same-origin in production or a listed origin in dev both work. If you see CORS errors in dev, the
 origin isn't in `CORS_ORIGINS` on the real backend — ask the integrator/ops, don't work around it
 with a proxy in prod code.
 
 ## Health check
 
-`GET /api/health` (no auth) → `200 {"ok":true,"rubric_version":N,"ai_configured":bool}`.
+`GET /api/health` (no auth, not rate-limited) → `200 {"ok":true,"rubric_version":N,"ai_configured":bool}`
+(the game handler answers first, so the rules-handler health shape without `ai_configured` is unreachable).
 Useful for a dev-only “backend: mock/real/down” indicator. The frontend should not block play on
 `ai_configured` — on the mock it is `true` (simulated) and on a misconfigured real backend the
 judging calls will fail with the error-table behaviour above.
+
+
+## Admin routes (reference only — the player frontend never calls these)
+
+Full shapes: [`contracts/openapi.yaml`](../contracts/openapi.yaml) + `contracts/game-api.md`.
+Real behaviour worth knowing before building admin tooling against it:
+
+- `GET /api/scenarios/{id}` exists (admin) even though older prose omitted it.
+- `DELETE /api/reports/{session_id}` returns `404 not_found` for an unknown report (not only `204`).
+- `401` body is exactly `{"error":"unauthorized"}` + `WWW-Authenticate: Bearer`.
+- `POST /api/scenarios` requires `character_card` present (object **or explicit `null`**); omitting it → `400`.
+  Validation limits are enforced in code (name 2–120, mission ≤ 500, script fields ≤ 2000, character-card facts 1–10, …).
+- `PUT /api/scenarios/{id}`: a present `script`/`templates` must be a **complete** object (all fields/bands);
+  "partial" applies only at the top level. Template bands accept **1–5** strings (code/openapi), not 2–5.
+- JSON bodies over 64 KiB → `413 payload_too_large`. Error codes include `503 ai_unavailable` and `500 internal_error`.
