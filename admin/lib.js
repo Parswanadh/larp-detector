@@ -129,3 +129,74 @@ export function computeShares(rules) {
 export function formatShare(n) {
   return n == null ? 'off' : `${n.toFixed(1)}%`;
 }
+
+/* ---------- Phase 2: settings / scenarios / reports ---------- */
+export const TEMPLATE_BANDS = Object.freeze(['granted_strong', 'granted', 'denied', 'denied_hard', 'too_quiet', 'injection']);
+export const SCENARIO_FIELDS = Object.freeze(['name', 'mission', 'character_card', 'enabled', 'script', 'templates']);
+export const SCRIPT_FIELDS = Object.freeze(['intro', 'ask_topic', 'start_larp', 'thinking', 'judging_lines']);
+
+export function validateThreshold(v) {
+  return Number.isInteger(v) && v >= 1 && v <= 99 ? null : 'must be a whole number 1-99';
+}
+
+/** One string per line: trim each line, drop blank lines. */
+export function parseLines(text) {
+  return String(text ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+export function linesToText(lines) {
+  return Array.isArray(lines) ? lines.join('\n') : '';
+}
+export function formatScore(n) { return typeof n === 'number' && Number.isFinite(n) ? n.toFixed(1) : '–'; }
+export function formatPercent01(n) { return typeof n === 'number' && Number.isFinite(n) ? `${Math.round(n * 100)}%` : '–'; }
+export function countTemplates(templates) {
+  if (!templates || typeof templates !== 'object') return 0;
+  return Object.values(templates).reduce((s, v) => s + (Array.isArray(v) ? v.length : 0), 0);
+}
+
+function isNonEmptyString(v, max) {
+  return typeof v === 'string' && v.trim().length > 0 && (max == null || v.length <= max);
+}
+
+/**
+ * Validate a full AdminScenario (contracts/game-api.md).
+ * Returns [{field,message}] with dotted fields e.g. script.start_larp, templates.granted.
+ * judging_lines: 2-5 strings; each template band: 1-5 strings (<=240 chars each);
+ * script.start_larp must contain {topic}; character_card null or object.
+ */
+export function validateScenario(input) {
+  const errors = [];
+  const add = (field, message) => errors.push({ field, message });
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [{ field: '', message: 'scenario must be an object' }];
+  for (const k of Object.keys(input)) if (!SCENARIO_FIELDS.includes(k) && k !== 'id') add(k, 'unknown field');
+  if (!isNonEmptyString(input.name, 60) || input.name.trim().length < 2) add('name', 'must be 2-60 characters');
+  if (!isNonEmptyString(input.mission, 500)) add('mission', 'must be 1-500 characters');
+  if ('enabled' in input && typeof input.enabled !== 'boolean') add('enabled', 'must be true or false');
+  if (input.character_card != null) {
+    const cc = input.character_card;
+    if (typeof cc !== 'object' || Array.isArray(cc)) add('character_card', 'must be an object or null');
+    else {
+      for (const f of ['name', 'invitation', 'reason']) if (cc[f] != null && typeof cc[f] !== 'string') add(`character_card.${f}`, 'must be text');
+      if (cc.facts != null && (!Array.isArray(cc.facts) || cc.facts.some((x) => typeof x !== 'string'))) add('character_card.facts', 'must be a list of strings');
+    }
+  }
+  const script = input.script;
+  if (!script || typeof script !== 'object') add('script', 'is required');
+  else {
+    for (const f of ['intro', 'ask_topic', 'thinking']) if (!isNonEmptyString(script[f])) add(`script.${f}`, 'is required');
+    if (!isNonEmptyString(script.start_larp)) add('script.start_larp', 'is required');
+    else if (!script.start_larp.includes('{topic}')) add('script.start_larp', 'must contain {topic}');
+    const jl = script.judging_lines;
+    if (!Array.isArray(jl) || jl.length < 2 || jl.length > 5 || jl.some((x) => !isNonEmptyString(x))) add('script.judging_lines', 'must be 2-5 non-empty lines');
+  }
+  const templates = input.templates;
+  if (!templates || typeof templates !== 'object') add('templates', 'is required');
+  else {
+    for (const band of TEMPLATE_BANDS) {
+      const arr = templates[band];
+      if (!Array.isArray(arr) || arr.length < 1 || arr.length > 5 || arr.some((x) => !isNonEmptyString(x, 240))) {
+        add(`templates.${band}`, 'must be 1-5 non-empty lines of at most 240 characters');
+      }
+    }
+  }
+  return errors;
+}
