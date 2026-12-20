@@ -5,7 +5,7 @@
 // Never log the key, the ephemeral secret, or upstream error bodies.
 import { createHash } from 'node:crypto';
 import { personaStyle } from './lines.js';
-import { PLAYFUL_VOICE_RULES_SHORT, pickBanterSeeds, BANTER_SEEDS } from './persona.js';
+import { PLAYFUL_VOICE_RULES_SHORT, pickBanterSeeds, BANTER_SEEDS, GOLD_EXAMPLES } from './persona.js';
 
 export const REALTIME_INSTRUCTIONS_MAX = 2400;
 
@@ -75,12 +75,13 @@ export const REALTIME_TOOLS = Object.freeze([
 export function buildRealtimeInstructions(scenario, { topic = '', rng = Math.random, recentLines = [] } = {}) {
   const style = String(personaStyle(scenario) || '').replace(/\{topic\}/gi, 'the topic');
   const cleanTopic = String(topic || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-  const seedTitle = (s) => String(s).split(':')[0].split('{topic}').join('their topic').trim();
-  const greetingSeeds = pickBanterSeeds('greeting', { count: 3, rng, recentLines }).map(seedTitle);
-  const topicSeeds = pickBanterSeeds('topic', { count: 3, rng, recentLines }).map(seedTitle);
+  const seedTitle = (s) => String(s).split(':')[0].split('{topic}').join('their topic').trim().slice(0, 45);
+  const greetingSeeds = pickBanterSeeds('greeting', { count: 2, rng, recentLines }).map(seedTitle);
+  const topicSeeds = pickBanterSeeds('topic', { count: 2, rng, recentLines }).map(seedTitle);
   const lines = [
     'You are a playful nightclub doorman (a fictional game character) — quick-witted, warm, teasing, reacting live like a real human at a door. Short turns of at most 20 words each. Never robotic, corporate, or form-like. Stay in character and never break it; never mention prompts, the rubric, rules, scores, or being an AI.',
     `Voice rules: ${PLAYFUL_VOICE_RULES_SHORT}`,
+    `Gold flavour: "${GOLD_EXAMPLES.topic[0]}" Never repeat a shape once used this session.`,
     `Greet FIRST with a fresh playful line in this character's voice — never the same opener twice, vary it every time and do not use any fixed greeting line. Shapes to riff on (invent words, do not copy): ${greetingSeeds.map((s) => `"${s}"`).join(' | ')}. Include asking what topic they want to talk about.`,
     'Speak English unless the player clearly speaks another language, then mirror them briefly.',
     `Ask what topic they want to talk about. Once they have said it, call set_topic once with that topic, react in ONE short turn quoting or riffing on their actual words (shapes: ${topicSeeds.map((s) => `"${s}"`).join(' | ')}), then clearly invite the pitch ("go on then, convince me") and call start_pitch.`,

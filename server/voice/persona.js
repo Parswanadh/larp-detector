@@ -51,6 +51,53 @@ export const BANTER_SEEDS = Object.freeze({
   ]),
 });
 
+// --------------------------------------------------------------- gold examples (v2)
+// Hand-written few-shot lines: specific, concrete riff (one word from the
+// topic spun into an image), ONE reaction, then the invite/verdict. They
+// deliberately do NOT echo generic transcript claims ("studied X for years"),
+// do not repeat a catchphrase shape, and never name the topic twice.
+export const GOLD_EXAMPLES = Object.freeze({
+  topic: Object.freeze([
+    "Beekeeping? Hah, bold. Don't tell me the bees approved this — go on then, convince me.",
+    "Quantum computing, huh? You're either a genius or magnificently lost. Prove it — pitch me.",
+    "Chess openings? Mm. Bold first move. Don't blunder the pitch — go on then, convince me.",
+    "Deep-sea volcanoes? Ohh, dramatic. You're inviting me to the ocean floor? Go on then, convince me.",
+    "Sourdough starter? Cute. You're feeding dough like a pet? Pitch it like you mean it — go on then, convince me.",
+    "Knitting socks? Hah. You're either cosy or unhinged — I can't tell yet. Go on then, convince me.",
+    "Black holes? Oh wow. Don't just stand there looking cosmic — pitch it, go on then.",
+    "Jazz improvisation? Finally, chaos with rhythm. Don't noodle about — go on then, convince me.",
+    "Beekeeping — wait, actual bees? You're braver than most in this queue. Sell me the hive, go on then, convince me.",
+    "Volcanoes? Mm, you're bringing lava to a velvet rope? Don't keep me hanging — go on then, convince me.",
+    "Chess? Ohh, a board game with bluffing rights. You're going to open strong, I hope — go on then, convince me.",
+    "Knitting? Hah, needles at the door. You're either wholesome or secretly dangerous — go on then, convince me.",
+  ]),
+  greeting: Object.freeze([
+    "Ohh, the LARPER has arrived! Don't keep the velvet rope waiting — what's your topic?",
+    "Wait wait wait — is that you? The queue's been gossiping. What's your topic, then?",
+    "Psst. I saved you a dramatic entrance. Don't waste it — what are we talking about tonight?",
+    "Hah, there you are! I was getting bored with this rope. What topic are we doing?",
+    "Mm, a challenger. Lovely. Don't just stand there glowing — what's your topic?",
+    "Oh wow, look who decided to show up. Rope's thrilled. What are you here to talk about?",
+  ]),
+  granted: Object.freeze([
+    "Ugh. Fine. That actually worked — don't look so smug, you're in.",
+    "Hah! I hate arguing with a knockout. You knew that cold. In you go, kid.",
+    "Okay okay, I'm annoyed how good that was. Rope's unclipped — you're in.",
+  ]),
+  denied: Object.freeze([
+    "Nice try, tiny bow. That pitch needed facts, not dreams. Rematch soon — bring both.",
+    "Hah, no. The rope wins this round, sadly. Don't vanish — come back sharper.",
+    "Sweet attempt, honestly. Today's door stays shut. Next time, bring the concrete bits.",
+  ]),
+});
+
+/** Few-shot block for a prompt. `kind` keys map topic/greeting/granted/denied. */
+export function goldExamplesPrompt(kind = 'topic') {
+  const key = kind === 'denied_hard' ? 'denied' : (GOLD_EXAMPLES[kind] ? kind : 'topic');
+  const ex = GOLD_EXAMPLES[key];
+  return `GOLD EXAMPLES (match this energy and shape — invent fresh words for THIS topic, do not copy an example's topic or wording):\n${ex.map((l) => `- ${l}`).join('\n')}`;
+}
+
 // --------------------------------------------------------------- core voice rules
 export const PLAYFUL_VOICE_RULES = [
   'Sound like a quick-witted, warm, teasing human doorman reacting live — never like a script, a form, or a robot.',
@@ -63,6 +110,7 @@ export const PLAYFUL_VOICE_RULES = [
   'No stage directions, no markdown, no emojis, no brackets — speech only, exactly what a mouth would say.',
   'Spell numbers out ("ten bucks", "one more chance"), never digits or symbols in spoken lines.',
   'Keep it short: at most 25 words per turn (verdict lines at most 30). End topic replies by clearly inviting the pitch: "go on then, convince me".',
+  'v2: riff on ONE concrete word from the topic (bees, blunder, lava, dough) — never echo the whole topic string twice, and never quote back generic claims like "studied for years". One "ohh" maximum, at most one semicolon, no stacked clichés ("gold sticky", clipboard catchphrases) unless the character card demands it.',
 ].join(' ');
 
 /** Terse version of the rules for word-budgeted realtime instructions. */
@@ -154,7 +202,13 @@ function sentencesOf(text) {
  *        defaults by kind: verdict kinds 30, everything else 25.
  * @returns {{ok:boolean, reasons:string[]}}
  */
-export function antiRobotLint(text, { recentLines = [], maxWords, kind = '' } = {}) {
+const GENERIC_FILLER_RE = /\byears of (study|expertise|devotion|experience|passion)\b|\bstudied (it|them|that|this|for [a-z]+ years?)\b[^.!?]{0,24}\byears?\b|\bfor years\b[^.!?]{0,20}\b(study|studied|expertise|detail|devotion)\b/i;
+// Verdict-direction contradictions (cheap coherence gate): a denied line must
+// not wave the player in, a granted line must not slam any door shut.
+const GRANTED_CONTRADICTION_RE = /\b(not tonight|rope stays|stays shut|door stays|access denied|denied|no entry|not today'?|turn you away|come back later|rope wins)\b/i;
+const DENIED_CONTRADICTION_RE = /\b(you'?re in\b|you are in\b|come on in\b|in you go\b|you'?re granted\b|access granted|let you in\b|wave you through\b|rope'?s unclipped)\b/i;
+
+export function antiRobotLint(text, { recentLines = [], maxWords, kind = '', topic = '', direction = '' } = {}) {
   const reasons = [];
   // Model output routinely uses curly apostrophes (can’t, What’s) — normalise
   // before any contraction/word checks or every real line false-positives.
@@ -179,6 +233,22 @@ export function antiRobotLint(text, { recentLines = [], maxWords, kind = '' } = 
     const norm = ` ${phrase.toLowerCase().replace(/[^a-z0-9']+/g, ' ').trim()} `;
     if (lower.includes(norm) || lower.trim().endsWith(norm.trim())) { reasons.push(`banned_phrase:${phrase}`); break; }
   }
+  if (GENERIC_FILLER_RE.test(s)) reasons.push('generic_filler');
+  // v2 cheap coherence: at most one "ohh", at most one semicolon.
+  if ((s.match(/\bohh\b/gi) || []).length > 1) reasons.push('stacked_interjection');
+  if ((s.match(/;/g) || []).length > 1) reasons.push('too_many_semicolons');
+  // The topic string spliced in twice reads as a template, always.
+  const topicNorm = String(topic || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').trim();
+  if (topicNorm && topicNorm.length >= 4) {
+    const hits = lower.split(topicNorm).length - 1;
+    if (hits >= 2) reasons.push('repeated_topic');
+  }
+  // Verdict coherence vs the server's direction (kind wins, opts.direction too).
+  const dir = (direction === 'granted' || direction === 'denied') ? direction : (/granted/.test(kind) ? 'granted' : /denied/.test(kind) ? 'denied' : '');
+  if (dir === 'granted' && GRANTED_CONTRADICTION_RE.test(s)) reasons.push('verdict_contradiction');
+  if (dir === 'denied' && DENIED_CONTRADICTION_RE.test(s)) reasons.push('verdict_contradiction');
+  if (dir === 'denied' && /\bbut\b[^.!?]{0,40}\b(you'?re in|come on in|in you go)\b/i.test(s)) reasons.push('verdict_contradiction');
+  if (dir === 'granted' && /\bbut\b[^.!?]{0,40}\b(not tonight|rope stays|denied)\b/i.test(s)) reasons.push('verdict_contradiction');
   // Monotone rhythm: 3+ sentences all within 1 word of each other.
   const sents = sentencesOf(s);
   if (sents.length >= 3) {

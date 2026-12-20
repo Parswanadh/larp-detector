@@ -7,7 +7,7 @@
 // (length caps), the fallback template is never pooled, failures back off.
 // Never throws to callers and never logs line text, secrets or PII.
 import { createHash } from 'node:crypto';
-import { cleanLine, fallbackGreeting, generateGreeting as defaultGenerateGreeting, personaStyle, GREETING_PROMPT_VERSION } from './lines.js';
+import { cleanLine, fallbackGreeting, generateGreeting as defaultGenerateGreeting, generateGreetingCandidates as defaultGenerateCandidates, personaStyle, GREETING_PROMPT_VERSION } from './lines.js';
 
 export { GREETING_PROMPT_VERSION };
 export const DEFAULT_GREETING_POOL_SIZE = 6;
@@ -88,6 +88,13 @@ export function createGreetingPool(opts = {}) {
   const timeoutMs = positiveInt(opts.timeoutMs, DEFAULT_GREETING_TIMEOUT_MS);
   const generate = opts.generateGreeting || defaultGenerateGreeting;
   const hasInjectedGenerator = typeof opts.generateGreeting === 'function';
+  // v2 background batch path (strong model: generate 8-10 -> critic/rewrite ->
+  // lint) runs only when NO per-line generator was injected (production), so
+  // injected-generator tests keep their exact 1-line-at-a-time semantics.
+  const generateCandidates = typeof opts.generateGreetingCandidates === 'function'
+    ? opts.generateGreetingCandidates
+    : (hasInjectedGenerator ? null : defaultGenerateCandidates);
+  const batchTimeoutMs = positiveInt(opts.batchTimeoutMs, 30000);
   const ai = opts.ai ?? null;
   const getModels = typeof opts.getModels === 'function'
     ? opts.getModels
@@ -229,6 +236,36 @@ export function createGreetingPool(opts = {}) {
     const epoch = st.epoch;
     const hash = st.hash;
     const run = (async () => {
+      // --- v2 batch path: one strong-model batch + critic pass ---
+      if (generateCandidates && ai?.respond) {
+        let batch = [];
+        try {
+          batch = await withSlot(() => withHardTimeout(async () => {
+            let models;
+            try { models = await getModels(); } catch { models = undefined; }
+            return generateCandidates({ ai, scenario: snapshotScenario(st.scenario), models, timeoutMs: batchTimeoutMs, count: Math.max(8, size * 2), keep: size });
+          }, batchTimeoutMs));
+        } catch { batch = []; }
+        if (closed || st.epoch !== epoch || st.hash !== hash || !st.scenario?.enabled) return;
+        const list = Array.isArray(batch) ? batch : [];
+        for (const rawLine of list) {
+          if (st.items.length >= size) break;
+          const cleaned = typeof rawLine === 'string' ? cleanLine(rawLine, { maxChars: 240, maxWords: 40 }) : null;
+          if (classifyFailure(st, cleaned)) continue;
+          st.items.push(cleaned);
+          if (onWarm) { try { const r = onWarm(cleaned); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch {} }
+        }
+        if (st.items.length >= size && !st.warmLogged) {
+          st.warmLogged = true;
+          if (logReady) { try { console.log(`[greeting-pool] scenario ${st.id} ready (${size})`); } catch {} }
+        }
+        if (!st.items.length) {
+          st.failures++;
+          st.nextRetryAt = now() + backoffDelay(st.failures);
+          scheduleRetry(st);
+        }
+        return;
+      }
       let attempts = 0;
       let consecutiveDuplicates = 0;
       const maxAttempts = Math.max(3, (size - st.items.length) + 4);
@@ -347,7 +384,7 @@ export function createGreetingPool(opts = {}) {
         filling: st.filling,
       };
     }
-    return { enabled, size, target: size, concurrency, timeoutMs, closed, active, scenarios };
+    return { enabled, size, target: size, concurrency, timeoutMs, batchTimeoutMs, closed, active, scenarios };
   }
 
   /** Test/script helper: copy of pooled lines for a scenario (does not consume). */
