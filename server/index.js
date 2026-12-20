@@ -6,7 +6,7 @@ import { assertValidAdminToken } from './auth.js';
 import { DEFAULT_DB_PATH, openDatabase } from './db.js';
 import { createApiHandler } from './rules/routes.js';
 import { notFound, sendError, sendJson } from './rules/http.js';
-import { DEFAULT_ADMIN_DIR, DEFAULT_PLAY_DIR, serveAdmin, servePlay } from './static.js';
+import { DEFAULT_ADMIN_DIR, DEFAULT_PLAY_DIR, serveAdmin, serveFrontend, servePlay } from './static.js';
 import { initGameDb } from './game/db.js';
 import { createGameHandler } from './game/routes.js';
 
@@ -17,6 +17,10 @@ const HOST = '127.0.0.1';
  */
 export async function createServer(opts = {}) {
   const { adminToken, dbPath = DEFAULT_DB_PATH, port = 8787, adminDir = DEFAULT_ADMIN_DIR, playDir = DEFAULT_PLAY_DIR, ai = null, mediaDir, deps } = opts;
+  // Built-SPA hosting: FRONTEND_DIR env (absolute path to a Vite dist/) or
+  // opts.frontendDir; unset/empty ⇒ feature off, behaviour unchanged.
+  const frontendDir = 'frontendDir' in opts ? (opts.frontendDir || null) : (process.env.FRONTEND_DIR || null);
+  const frontendConnectSrcExtra = opts.frontendConnectSrcExtra ?? process.env.FRONTEND_CONNECT_SRC_EXTRA ?? '';
   assertValidAdminToken(adminToken);
   const db = openDatabase(dbPath);
   try { initGameDb(db, { seedPath: opts.seedPath }); } catch (e) { try{db.close();}catch{} throw e; }
@@ -46,6 +50,7 @@ export async function createServer(opts = {}) {
       }
       if (serveAdmin(req, res, pathname, adminDir)) return;
       if (servePlay(req, res, pathname, playDir)) return;
+      if (frontendDir && serveFrontend(req, res, pathname, frontendDir, { connectSrcExtra: frontendConnectSrcExtra })) return;
       res.setHeader('Cache-Control', 'no-store');
       throw notFound();
     } catch (err) {
@@ -104,8 +109,10 @@ if (isMain) {
       dbPath: process.env.DB_PATH || DEFAULT_DB_PATH,
       port, ai,
       mediaDir: process.env.MEDIA_DIR || undefined,
+      frontendDir: process.env.FRONTEND_DIR || undefined,
+      frontendConnectSrcExtra: process.env.FRONTEND_CONNECT_SRC_EXTRA || undefined,
     });
-    console.log(`larp-detector API listening on ${app.url} (admin: ${app.url}/admin/ play: ${app.url}/play/)`);
+    console.log(`larp-detector API listening on ${app.url} (admin: ${app.url}/admin/ play: ${app.url}/play/ frontend: ${process.env.FRONTEND_DIR ? '/' : 'off'})`);
     const shutdown = () => app.close().then(() => process.exit(0));
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);

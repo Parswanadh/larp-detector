@@ -23,6 +23,22 @@ const TYPES = {
   '.map': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.ttf': 'font/truetype',
+  '.otf': 'font/opentype',
+  '.wasm': 'application/wasm',
+  '.avif': 'image/avif',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.hdr': 'image/vnd.radiance',
+  '.ktx2': 'image/ktx2',
+  '.webmanifest': 'application/manifest+json',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.bin': 'application/octet-stream',
+  '.xml': 'application/xml; charset=utf-8',
 };
 
 function plain(res, status, text, headers = {}) {
@@ -129,6 +145,255 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
     return true;
   }
   const stream = createReadStream(target);
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
+  return true;
+}
+
+// ---------- Built SPA hosting (FRONTEND_DIR) ----------
+//
+// Serves an arbitrary Vite-style build (client/dist) at `/` from the same
+// origin as /api, so one tunnel serves app + API with no CORS. Enabled only
+// when a frontend dir is configured (env FRONTEND_DIR / opts.frontendDir);
+// unset ⇒ serveFrontend is never called and behaviour is unchanged.
+//
+// CSP is tuned to the real @the-tavern/client build (inspected 2026-12-20):
+// Google Fonts CSS + font files are the only external origins; Three.js/r3f
+// renders from JS/canvas (no external models/HDRs in the shipped scene);
+// audio is Web Audio + blob: playback; recording is getUserMedia. No
+// 'unsafe-inline'/'unsafe-eval': the production build has no inline
+// scripts/styles and React style props go through CSSOM, verified live
+// (zero CSP violations in qa/frontend/host/real-verify.mjs). Extra
+// connect origins (e.g. https://api.openai.com wss://api.openai.com for the
+// realtime voice path, which is not wired into App.tsx today) can be added
+// with FRONTEND_CONNECT_SRC_EXTRA without a code change.
+
+const CONNECT_TOKEN_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*:(\/\/)?[a-zA-Z0-9.\-*_]+(:[0-9]+)?|[a-zA-Z0-9.\-*_]+(:[0-9]+)?)$/;
+
+/** Sanitize a space-separated connect-src extension; drop anything header-unsafe. */
+export function sanitizeConnectSrcExtra(extra) {
+  if (!extra || typeof extra !== 'string') return '';
+  return extra
+    .split(/\s+/)
+    .filter((tok) => CONNECT_TOKEN_RE.test(tok) && (tok.includes('.') || tok.includes(':') || tok.includes('*')))
+    .join(' ');
+}
+
+export function frontendCsp(connectSrcExtra = '') {
+  const extra = sanitizeConnectSrcExtra(connectSrcExtra);
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob: data:",
+    `connect-src 'self'${extra ? ' ' + extra : ''}`,
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
+function etagFor(st, suffix = '') {
+  return `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}${suffix}"`;
+}
+
+function ifNoneMatch(req, etag) {
+  const header = req.headers && req.headers['if-none-match'];
+  if (!header) return false;
+  return header.split(',').some((part) => {
+    const tok = part.trim().replace(/^W\//, '');
+    return tok === '*' || tok === etag;
+  });
+}
+
+function insideRoot(rootReal, target) {
+  return target === rootReal || target.startsWith(rootReal + sep);
+}
+
+/**
+ * Serve the built SPA from `frontendDir` for any GET/HEAD path that is not
+ * /api, /admin or /play. Unknown extensionless paths fall back to index.html;
+ * missing files with an extension 404. Returns true if handled.
+ * opts: { connectSrcExtra?: string }
+ */
+export function serveFrontend(req, res, pathname, frontendDir, opts = {}) {
+  if (!frontendDir) return false;
+  if (
+    pathname === '/api' || pathname.startsWith('/api/') ||
+    pathname === '/admin' || pathname.startsWith('/admin/') ||
+    pathname === '/play' || pathname.startsWith('/play/')
+  ) return false;
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    plain(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
+    return true;
+  }
+
+  // The router's URL parser already collapsed ".." segments (e.g.
+  // /../../etc/passwd arrives here as /etc/passwd). Inspect the RAW request
+  // path so a traversal attempt can never masquerade as an SPA route.
+  {
+    const rawPath = String(req.url || '').split('?')[0].split('#')[0];
+    for (const rawSeg of rawPath.split('/')) {
+      if (!rawSeg) continue;
+      let seg = rawSeg;
+      try { seg = decodeURIComponent(rawSeg); } catch { plain(res, 400, 'Bad Request'); return true; }
+      if (seg === '..' || seg.includes('\0') || seg.includes('\\')) {
+        plain(res, 404, 'Not Found');
+        return true;
+      }
+    }
+  }
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    plain(res, 400, 'Bad Request');
+    return true;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) {
+    plain(res, 400, 'Bad Request');
+    return true;
+  }
+  // Never serve dotfiles (.env, .git/...) even if one lands in the web root.
+  if (decoded.split('/').some((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..')) {
+    plain(res, 404, 'Not Found');
+    return true;
+  }
+
+  let rootReal;
+  try {
+    rootReal = realpathSync(frontendDir);
+  } catch {
+    plain(res, 404, 'Not Found'); // FRONTEND_DIR set but build output missing
+    return true;
+  }
+
+  const rel = decoded.startsWith('/') ? decoded.slice(1) : decoded;
+  let target = resolve(rootReal, rel === '' ? 'index.html' : rel);
+  if (!insideRoot(rootReal, target)) {
+    plain(res, 404, 'Not Found');
+    return true;
+  }
+
+  let st = null;
+  try {
+    st = statSync(target);
+    if (st.isDirectory()) {
+      target = join(target, 'index.html');
+      if (!insideRoot(rootReal, target)) throw new Error('escape');
+      st = statSync(target);
+    }
+  } catch {
+    st = null;
+  }
+
+  let realTarget = null;
+  if (st && st.isFile()) {
+    try {
+      realTarget = realpathSync(target); // resolves symlinks so they cannot escape the root
+    } catch {
+      realTarget = null;
+    }
+    if (!realTarget || !insideRoot(rootReal, realTarget)) {
+      plain(res, 404, 'Not Found');
+      return true;
+    }
+  } else {
+    // Missing file: a real missing asset (has an extension) is a 404;
+    // an unknown extensionless route is a client-side SPA route.
+    if (extname(decoded)) {
+      plain(res, 404, 'Not Found');
+      return true;
+    }
+    try {
+      realTarget = realpathSync(join(rootReal, 'index.html'));
+      if (!insideRoot(rootReal, realTarget)) throw new Error('escape');
+      st = statSync(realTarget);
+      if (!st.isFile()) throw new Error('not a file');
+    } catch {
+      plain(res, 404, 'Not Found');
+      return true;
+    }
+  }
+
+  return sendFrontendFile(req, res, rootReal, realTarget, st, opts);
+}
+
+function sendFrontendFile(req, res, rootReal, target, st, opts) {
+  const ext = extname(target).toLowerCase();
+  const relToRoot = target.slice(rootReal.length + 1).split(sep).join('/');
+  const isIndex = ext === '.html' && target.endsWith('index.html');
+  const isHashedAsset = relToRoot.startsWith('assets/');
+  const cacheControl = isIndex
+    ? 'no-cache'
+    : isHashedAsset
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=3600';
+
+  // Precompressed variants (<file>.br / <file>.gz) when present and accepted.
+  let file = target;
+  let fileStat = st;
+  let encoding = null;
+  const accept = String((req.headers && req.headers['accept-encoding']) || '');
+  const candidates = [];
+  if (/(^|[\s,])br([\s,;]|$)/.test(accept)) candidates.push(['.br', 'br']);
+  if (/(^|[\s,])gzip([\s,;]|$)/.test(accept)) candidates.push(['.gz', 'gzip']);
+  for (const [suffix, enc] of candidates) {
+    try {
+      const variant = realpathSync(target + suffix);
+      if (!insideRoot(rootReal, variant)) continue;
+      const vst = statSync(variant);
+      if (!vst.isFile()) continue;
+      file = variant;
+      fileStat = vst;
+      encoding = enc;
+      break;
+    } catch { /* try next / fall through to identity */ }
+  }
+
+  const etag = etagFor(st, encoding ? `-${encoding}` : '');
+  const hdrs = {
+    'Content-Type': TYPES[ext] ?? 'application/octet-stream',
+    'Content-Length': fileStat.size,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    'Last-Modified': st.mtime.toUTCString(),
+    Vary: 'Accept-Encoding',
+  };
+  if (encoding) hdrs['Content-Encoding'] = encoding;
+  if (ext === '.html') {
+    hdrs['Content-Security-Policy'] = frontendCsp(opts.connectSrcExtra || '');
+    hdrs['Permissions-Policy'] = 'camera=(self), microphone=(self), geolocation=()';
+    hdrs['X-Content-Type-Options'] = 'nosniff';
+    hdrs['Referrer-Policy'] = 'no-referrer';
+  }
+
+  if (ifNoneMatch(req, etag)) {
+    const notModified = { ETag: etag, 'Cache-Control': cacheControl, Vary: 'Accept-Encoding' };
+    if (ext === '.html') {
+      notModified['Content-Security-Policy'] = hdrs['Content-Security-Policy'];
+      notModified['Permissions-Policy'] = hdrs['Permissions-Policy'];
+      notModified['X-Content-Type-Options'] = 'nosniff';
+      notModified['Referrer-Policy'] = 'no-referrer';
+    }
+    res.writeHead(304, notModified);
+    res.end();
+    return true;
+  }
+
+  res.writeHead(200, hdrs);
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  const stream = createReadStream(file);
   stream.on('error', () => res.destroy());
   stream.pipe(res);
   return true;
