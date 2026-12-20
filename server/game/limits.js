@@ -1,12 +1,24 @@
 // In-memory per-IP rate limiter (fixed window) for public routes.
+const MAX_BUCKETS = 10_000;
 export class RateLimiter {
   constructor({ limit = 120, windowMs = 60_000 } = {}) {
     this.limit = limit; this.windowMs = windowMs;
     this.buckets = new Map(); // key -> {start, count}
     this.timer = null;
+    this._lastPrune = 0;
   }
   check(key, now = Date.now()) {
-    this.prune(now);
+    // Full-map prune at most once/second (a scan per request is O(n) amplifier
+    // under many-IP floods); hard cap sheds oldest buckets beyond MAX_BUCKETS.
+    if (now - this._lastPrune >= 1000) { this.prune(now); this._lastPrune = now; }
+    if (this.buckets.size >= MAX_BUCKETS && !this.buckets.has(key)) {
+      this.prune(now);
+      while (this.buckets.size >= MAX_BUCKETS) {
+        const oldest = this.buckets.keys().next().value;
+        if (oldest === undefined) break;
+        this.buckets.delete(oldest);
+      }
+    }
     let b = this.buckets.get(key);
     if (!b || now - b.start >= this.windowMs) {
       b = { start: now, count: 0 }; this.buckets.set(key, b);

@@ -91,6 +91,9 @@ async function probeMedia(filePath, ffprobePath) {
       ffprobePath,
       [
         '-v', 'error',
+        // Only local files: hostile playlists (HLS/.sdp/concat) in an uploaded
+        // "media" file must not make ffprobe fetch http://, concat:, file:, ...
+        '-protocol_whitelist', 'file',
         '-show_entries', 'stream=codec_type,codec_name',
         '-show_entries', 'format=duration,size,format_name',
         '-of', 'json',
@@ -202,6 +205,9 @@ export async function extractAudio(inPath, outPath, options = {}) {
   const args = [
     '-nostdin', '-y',
     '-hide_banner',
+    // Only ever read our own local temp files (see probeMedia): blocks
+    // playlist/protocol tricks (http:, concat:, sdp:, ...) in hostile uploads.
+    '-protocol_whitelist', 'file',
     '-i', inPath,
     '-vn',
     '-ac', '1',
@@ -250,6 +256,13 @@ export async function extractAudio(inPath, outPath, options = {}) {
   if (duration_s == null || !Number.isFinite(duration_s)) {
     await removeQuietly(outPath);
     throw new MediaError('bad_media', 'could not determine duration of extracted audio');
+  }
+  // Output-size cap (defence in depth): at most `cap` seconds of 32 kbps
+  // mono audio is ~1 MB; anything far larger is hostile/broken — drop it.
+  const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+  if (bytes > MAX_OUTPUT_BYTES) {
+    await removeQuietly(outPath);
+    throw new MediaError('bad_media', 'extracted audio exceeds size limit');
   }
 
   // Extracted audio is a recording too: keep it private (0600).

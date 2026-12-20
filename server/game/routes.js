@@ -28,7 +28,8 @@ async function readJsonOptional(req, {required=false}={}) {
   return p;
 }
 async function drainRaw(req){
-  try{ for await(const _ of req){ if(_.length>0){} } }catch{}
+  // Bounded drain: never consume an unbounded body on early-reject paths.
+  try{ let n=0; for await(const c of req){ n+=c.length; if(n>1024*1024){ try{req.destroy();}catch{} break; } } }catch{}
 }
 
 function validateScenarioObject(body, {partial=false, existing=null}={}) {
@@ -114,8 +115,30 @@ export function createGameHandler(opts={}) {
   const resolver = createDepResolver(deps);
   const limiter = new RateLimiter(opts.rateLimit || {});
   limiter.start(opts.rateLimitPruneMs || 60000);
+  // Tighter bucket for the expensive routes (transcription + AI judging):
+  // the general 120/min stays for cheap reads (result polling etc.).
+  // Default 20/min/IP (tighter than the general 120; set EXPENSIVE_RATE_LIMIT=10 in production).
+  const expensiveLimiter = new RateLimiter(opts.expensiveRateLimit || { limit: opts.expensiveLimit ?? (Number(process.env.EXPENSIVE_RATE_LIMIT)||20), windowMs: 60_000 });
+  expensiveLimiter.start(opts.rateLimitPruneMs || 60000);
+  const checkExpensive = async (req) => {
+    const rl = expensiveLimiter.check(clientIp(req));
+    if (!rl.ok) { /* Retry-After preserved by caller via header below */ }
+    return rl;
+  };
   const aiConfigured = () => ai!=null;
   const mediaRoot = mediaDir || process.env.MEDIA_DIR || resolve('data/media');
+  // Media/store layers throw plain status+code errors (not ApiError); convert so
+  // sendError preserves the contract code (413/415/422) instead of a generic 500,
+  // and never leak server paths (stat/ffmpeg messages) to clients.
+  const toApiError = (e) => {
+    if (e instanceof ApiError) return e;
+    if (e && typeof e.status === 'number' && typeof e.code === 'string') {
+      let msg = e.code === 'bad_media' ? 'Input is not readable media' : String(e.message || 'Request failed');
+      msg = msg.split(mediaRoot).join('').split(process.cwd()).join('').replace(/\s+/g, ' ').trim().slice(0, 200);
+      return new ApiError(e.status, e.code, msg || 'Request failed', e.details);
+    }
+    return null;
+  };
 
   const corsOriginFor=(req)=>{
     if(!corsOrigins) return '*';
@@ -195,7 +218,7 @@ export function createGameHandler(opts={}) {
       const row=getSessionRow(sessionId); if(!row) return;
       const scenario=getScenario(db,row.scenario_id);
       const threshold=getThreshold(db);
-      await mkdir(mediaRoot,{recursive:true});
+      await mkdir(mediaRoot,{recursive:true,mode:0o700});
       extractedPath = join(mediaRoot, `${randomBytes(8).toString('hex')}.ogg`);
       let te=Date.now();
       const ex = await extractAudio(rawPath, extractedPath);
@@ -260,7 +283,7 @@ export function createGameHandler(opts={}) {
       if(extractedPath && extractedPath!==rawPath) try{await removeFile(extractedPath);}catch{}
     }
   }
-  const queue = new JobQueue(concurrency, runSubmitJob);
+  const queue = new JobQueue(concurrency, runSubmitJob, { maxPending: opts.jobQueueMax ?? (Number(process.env.JOB_QUEUE_MAX)||20) });
 
   async function sweepNow() {
     const now=new Date();
@@ -280,13 +303,15 @@ export function createGameHandler(opts={}) {
         for(const o of old){ const s=getSessionRow(o.session_id); if(s && ['done','error'].includes(s.status)) db.prepare('DELETE FROM sessions WHERE id=?').run(o.session_id); }
       }
     }catch{}
-    try{ const sweepDir=await resolver.resolve('sweepDir'); await sweepDir(mediaRoot, retentionDays*24*3600*1000); }catch{}
+    // Media files are deleted by jobs in `finally`; the sweeper is only a crash
+    // backstop, so use a short age (2h) — not report retention (30d).
+    try{ const sweepDir=await resolver.resolve('sweepDir'); await sweepDir(mediaRoot, 2*3600*1000); }catch{}
   }
   const sweepTimer=setInterval(()=>{ sweepNow().catch(()=>{}); }, opts.sweepIntervalMs ?? 60000);
   sweepTimer.unref?.();
 
   async function close(){
-    clearInterval(sweepTimer); limiter.stop();
+    clearInterval(sweepTimer); limiter.stop(); expensiveLimiter.stop();
     await queue.close(5000).catch(()=>{});
   }
 
@@ -351,6 +376,8 @@ export function createGameHandler(opts={}) {
         return sendJson(res,200,{status:'processing'});
       }
       if(rest.length===3 && rest[2]==='topic' && method==='POST'){
+        const erl=await checkExpensive(req);
+        if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
         const sessionId=rest[1];
         const row=requireSession(sessionId);
         if(!['created','topic_done'].includes(row.status)){ await drainRaw(req); throw new ApiError(409,'already_submitted','Session already submitted'); }
@@ -358,7 +385,7 @@ export function createGameHandler(opts={}) {
         const saveBody=await resolver.resolve('saveBody');
         let saved;
         try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
-        catch(e){ if(e?.status&&e?.code) throw e; if(e instanceof ApiError) throw e; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         let extractedPath=null;
         try{
@@ -366,7 +393,7 @@ export function createGameHandler(opts={}) {
           const extractAudio=await resolver.resolve('extractAudio');
           const transcribeClip=await resolver.resolve('transcribeClip');
           const models=await resolveModels(deps.models||opts.models);
-          await mkdir(mediaRoot,{recursive:true});
+          await mkdir(mediaRoot,{recursive:true,mode:0o700});
           extractedPath=join(mediaRoot,`${randomBytes(8).toString('hex')}.ogg`);
           const ex=await extractAudio(filePath,extractedPath);
           const audioPath=ex?.path||extractedPath; if(audioPath!==extractedPath) extractedPath=audioPath;
@@ -388,6 +415,8 @@ export function createGameHandler(opts={}) {
             db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=?").run(topic,nowIso(),sessionId);
           });
           return sendJson(res,200,{topic,bouncer_line});
+        } catch(e) {
+          throw toApiError(e) || e;
         } finally {
           const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
           if(filePath) try{await removeFile(filePath);}catch{}
@@ -395,6 +424,9 @@ export function createGameHandler(opts={}) {
         }
       }
       if(rest.length===3 && rest[2]==='submit' && method==='POST'){
+        const erl=await checkExpensive(req);
+        if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+        if(queue.pending >= queue.maxPending){ await drainRaw(req).catch(()=>{}); throw new ApiError(503,'busy','Server busy, please try again'); }
         const sessionId=rest[1];
         const row=requireSession(sessionId);
         if(row.status==='created'||!row.topic){ await drainRaw(req); throw new ApiError(409,'topic_required','Topic is required before submitting'); }
@@ -402,7 +434,7 @@ export function createGameHandler(opts={}) {
         const saveBody=await resolver.resolve('saveBody');
         let saved;
         try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
-        catch(e){ if(e?.status&&e?.code) throw e; if(e instanceof ApiError) throw e; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        catch(e){ const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         if(!aiConfigured()){
           const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
@@ -410,7 +442,14 @@ export function createGameHandler(opts={}) {
           throw aiUnavailable();
         }
         db.prepare("UPDATE sessions SET status='processing', larp_clip_path=?, updated_at=? WHERE id=?").run(filePath,nowIso(),sessionId);
-        queue.enqueue(sessionId);
+        const {accepted}=queue.tryEnqueue(sessionId);
+        if(!accepted){
+          // Lost the race for queue capacity: clean up and restore topic_done so the player can retry.
+          const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+          if(filePath) try{await removeFile(filePath);}catch{}
+          try{ db.prepare("UPDATE sessions SET status='topic_done', larp_clip_path=NULL, updated_at=? WHERE id=?").run(nowIso(),sessionId); }catch{}
+          throw new ApiError(503,'busy','Server busy, please try again');
+        }
         return sendJson(res,202,{status:'processing'});
       }
       throw notFound();
@@ -506,6 +545,6 @@ export function createGameHandler(opts={}) {
     }
     return false;
   }
-  return {handle, close, sweepNow, queue, limiter};
+  return {handle, close, sweepNow, queue, limiter, expensiveLimiter};
 }
 export { validateScenarioObject };
