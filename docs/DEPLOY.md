@@ -63,6 +63,8 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `JOB_QUEUE_MAX` | `20` | Max queued+running judging jobs before submit answers `503 busy`. |
 | `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
 | `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit`/`speak` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
+| `GLOBAL_EXPENSIVE_RATE_LIMIT` | `10 × per-IP limit` | SV-08 global (IP-independent) sliding-window ceiling in `server/game/limits.js`: total accepted hits across all IPs per limiter window. Rotating `CF-Connecting-IP` values cannot exceed it. Set explicitly for production cost control. |
+| `SERVE_SOURCEMAPS` | unset | SV-09: `.map` files are always 404 unless `1`. Leave unset in production. |
 | `TTS_MODEL` / `TTS_VOICE` / `TTS_TIMEOUT_MS` | `gpt-4o-mini-tts` / `marin` / `6000` | Voice TTS for `POST …/speak` (server-held lines only). |
 | `TTS_PROVIDER` | unset → `auto` if a Sarvam key is configured, else `openai` | `openai` \| `sarvam` \| `auto`. `auto` = Sarvam first (within `SARVAM_FIRST_BYTE_BUDGET_MS`), then OpenAI, fallback only before the first audio byte; if all fail before first byte → `503 tts_unavailable` → browser voice. Explicit values always win; the default never requires Sarvam to be configured. |
 | `SARVAM_API_KEY_FILE` | unset | Path to a git-ignored Sarvam key file (e.g. `secrets/sarvam_api_key`, mode 600); key is read at call time, sent only in the `api-subscription-key` header, never logged. `SARVAM_API_KEY` env is also accepted (env wins). **Never commit the file or print the key.** |

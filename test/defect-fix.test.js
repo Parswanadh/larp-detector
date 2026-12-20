@@ -235,3 +235,127 @@ test('CR-10: slow streaming speak is not cut by the (tiny) default request budge
     assert.ok(buf.length > 0);
   } finally { if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
 });
+
+// ---------- SV-08: CF-Connecting-IP validation + global ceiling ----------
+test('SV-08: clientIp validates IP literals and normalises forms', async () => {
+  const { clientIp, normalizeIp } = await import('../server/game/limits.js');
+  const mk = (peer, headers) => ({ socket: { remoteAddress: peer }, headers });
+  assert.equal(clientIp(mk('127.0.0.1', { 'cf-connecting-ip': '203.0.113.7' })), '203.0.113.7');
+  assert.equal(clientIp(mk('127.0.0.1', { 'cf-connecting-ip': 'not-an-ip' })), '127.0.0.1');
+  assert.equal(clientIp(mk('127.0.0.1', { 'cf-connecting-ip': '1.2.3.4, 5.6.7.8' })), '127.0.0.1');
+  assert.equal(clientIp(mk('127.0.0.1', { 'cf-connecting-ip': '::ffff:203.0.113.7' })), '203.0.113.7');
+  assert.equal(clientIp(mk('::ffff:127.0.0.1', { 'cf-connecting-ip': '2001:DB8::1' })), '2001:db8::1');
+  assert.equal(clientIp(mk('::1', { 'x-forwarded-for': '198.51.100.9, 10.0.0.1' })), '198.51.100.9');
+  assert.equal(clientIp(mk('192.0.2.50', { 'cf-connecting-ip': '203.0.113.7' })), '192.0.2.50'); // non-loopback: never trusted
+  assert.equal(normalizeIp('::FFFF:10.0.0.1'), '10.0.0.1');
+  assert.equal(normalizeIp('[::1]'), null);
+  assert.equal(normalizeIp('999.1.1.1'), null);
+  assert.equal(normalizeIp(':::'), null);
+});
+
+test('SV-08: global (IP-independent) ceiling stops rotated-IP burn', () => {
+  const rl = new RateLimiter({ limit: 2, windowMs: 60_000, globalLimit: 3 });
+  const t0 = 5_000_000;
+  assert.equal(rl.check('a', t0).ok, true);
+  assert.equal(rl.check('a', t0 + 1).ok, true);
+  assert.equal(rl.check('b', t0 + 2).ok, true); // fresh bucket, still under global ceiling
+  const rotated = rl.check('c', t0 + 3); // fresh bucket but global ceiling hit
+  assert.equal(rotated.ok, false);
+  assert.ok(rotated.retryAfter >= 1);
+  assert.equal(rl.check('c', t0 + 60_001).ok, true); // window slides, budget returns
+});
+
+test('SV-08: GLOBAL_EXPENSIVE_RATE_LIMIT env sets the global ceiling (default 10x per-IP)', () => {
+  const t0 = 6_000_000;
+  const saved = process.env.GLOBAL_EXPENSIVE_RATE_LIMIT;
+  try {
+    delete process.env.GLOBAL_EXPENSIVE_RATE_LIMIT;
+    assert.equal(new RateLimiter({ limit: 20, windowMs: 1000 }).globalLimit, 200);
+    process.env.GLOBAL_EXPENSIVE_RATE_LIMIT = '3';
+    const rl = new RateLimiter({ limit: 100, windowMs: 60_000 });
+    assert.equal(rl.globalLimit, 3);
+    assert.deepEqual(['k1', 'k2', 'k3', 'k4'].map((k) => rl.check(k, t0).ok), [true, true, true, false]);
+  } finally { if (saved === undefined) delete process.env.GLOBAL_EXPENSIVE_RATE_LIMIT; else process.env.GLOBAL_EXPENSIVE_RATE_LIMIT = saved; }
+});
+
+// ---------- SV-01 helper: admin auth-failure limiter ----------
+test('SV-01: createAuthFailureLimiter locks after max failures, resets on success, slides by window', async () => {
+  const { createAuthFailureLimiter } = await import('../server/game/limits.js');
+  const lim = createAuthFailureLimiter({ max: 3, windowMs: 1000, lockMs: 5000 });
+  const t0 = 7_000_000;
+  assert.equal(lim.check('1.2.3.4', t0).ok, true);
+  lim.recordFailure('1.2.3.4', t0);
+  lim.recordFailure('1.2.3.4', t0 + 1);
+  assert.equal(lim.check('1.2.3.4', t0 + 2).ok, true);
+  lim.recordFailure('1.2.3.4', t0 + 3); // 3rd failure -> lock
+  const locked = lim.check('1.2.3.4', t0 + 4);
+  assert.equal(locked.ok, false);
+  assert.ok(locked.retryAfter >= 4 && locked.retryAfter <= 5, `retryAfter=${locked.retryAfter}`);
+  assert.equal(lim.check('5.6.7.8', t0 + 4).ok, true); // per-IP isolation
+  assert.equal(lim.check('1.2.3.4', t0 + 4 + 5001).ok, true); // lock expired
+  lim.recordFailure('1.2.3.4', t0 + 6000);
+  lim.reset('1.2.3.4', t0 + 6001);
+  lim.recordFailure('1.2.3.4', t0 + 6002);
+  lim.recordFailure('1.2.3.4', t0 + 6003);
+  assert.equal(lim.check('1.2.3.4', t0 + 6004).ok, true); // reset cleared the count
+  lim.recordFailure('9.9.9.9', t0);
+  lim.recordFailure('9.9.9.9', t0 + 2000); // first failure aged out of the window
+  lim.recordFailure('9.9.9.9', t0 + 2001);
+  assert.equal(lim.check('9.9.9.9', t0 + 2002).ok, true);
+});
+
+test('SV-01: auth failure limiter is memory-bounded', async () => {
+  const { createAuthFailureLimiter } = await import('../server/game/limits.js');
+  const lim = createAuthFailureLimiter({ max: 10, windowMs: 1000, lockMs: 1000 });
+  const t0 = 8_000_000;
+  for (let i = 0; i < 20_000; i++) lim.recordFailure('k' + i, t0);
+  assert.ok(lim.buckets.size <= 10_000, `buckets=${lim.buckets.size}`);
+  lim.prune(t0 + 5000);
+  assert.equal(lim.buckets.size, 0);
+});
+
+// ---------- SV-09: sourcemaps + connect-src sanitizer ----------
+test('SV-09: sanitizeConnectSrcExtra rejects *, data:, blob:, http wildcards, injection, non-https/wss', async () => {
+  const { sanitizeConnectSrcExtra } = await import('../server/static.js');
+  const origWarn = console.warn; const warnings = [];
+  console.warn = (...a) => warnings.push(a.join(' '));
+  try {
+    assert.equal(sanitizeConnectSrcExtra('*'), '');
+    assert.equal(sanitizeConnectSrcExtra('data:'), '');
+    assert.equal(sanitizeConnectSrcExtra('blob:'), '');
+    assert.equal(sanitizeConnectSrcExtra('http://api.example.com'), '');
+    assert.equal(sanitizeConnectSrcExtra('http://*.example.com'), '');
+    assert.equal(sanitizeConnectSrcExtra('https://*.example.com'), '');
+    assert.equal(sanitizeConnectSrcExtra('ws://api.example.com'), '');
+    assert.equal(sanitizeConnectSrcExtra('https://api.example.com;drop'), '');
+    assert.equal(sanitizeConnectSrcExtra("https://api.example.com'"), '');
+    assert.equal(sanitizeConnectSrcExtra('javascript:alert(1)'), '');
+    assert.equal(sanitizeConnectSrcExtra('https://api.example.com/path'), '');
+    assert.equal(sanitizeConnectSrcExtra('https://api.example.com:8443 wss://api.example.com'), 'https://api.example.com:8443 wss://api.example.com');
+    assert.equal(sanitizeConnectSrcExtra('https://ok.example * http://bad.example'), 'https://ok.example');
+  } finally { console.warn = origWarn; }
+  assert.ok(warnings.length >= 1, 'invalid entries are logged');
+});
+
+test('SV-09: .map files are 404 unless SERVE_SOURCEMAPS=1', async () => {
+  const { writeFileSync, mkdirSync } = await import('node:fs');
+  const dist = mkdtempSync(join(tmpdir(), 'larp-sv09-'));
+  mkdirSync(join(dist, 'assets'), { recursive: true });
+  writeFileSync(join(dist, 'index.html'), '<!doctype html><div id="root"></div>');
+  writeFileSync(join(dist, 'assets', 'app.js.map'), '{"sourcesContent":["SECRET_SOURCE"]}');
+  const savedEnv = process.env.SERVE_SOURCEMAPS; delete process.env.SERVE_SOURCEMAPS;
+  let app;
+  try {
+    app = await createServer({ adminToken: 'test-token-1234', dbPath: ':memory:', port: 0, frontendDir: dist });
+    const blocked = await fetch(app.url + '/assets/app.js.map');
+    assert.equal(blocked.status, 404);
+    assert.doesNotMatch(await blocked.text(), /SECRET_SOURCE/);
+    process.env.SERVE_SOURCEMAPS = '1';
+    const allowed = await fetch(app.url + '/assets/app.js.map');
+    assert.equal(allowed.status, 200);
+    assert.match(await allowed.text(), /SECRET_SOURCE/);
+  } finally {
+    if (savedEnv === undefined) delete process.env.SERVE_SOURCEMAPS; else process.env.SERVE_SOURCEMAPS = savedEnv;
+    if (app) await app.close(); rmSync(dist, { recursive: true, force: true });
+  }
+});

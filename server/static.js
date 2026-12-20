@@ -121,6 +121,11 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
   }
 
   const ext = extname(target).toLowerCase();
+  // SV-09: sourcemaps disclose source — never serve .map unless explicitly enabled.
+  if (ext === '.map' && process.env.SERVE_SOURCEMAPS !== '1') {
+    plain(res, 404, 'Not Found');
+    return true;
+  }
   const hdrs = {
     'Content-Type': TYPES[ext] ?? 'application/octet-stream',
     'Content-Length': st.size,
@@ -168,15 +173,21 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
 // realtime voice path, which is not wired into App.tsx today) can be added
 // with FRONTEND_CONNECT_SRC_EXTRA without a code change.
 
-const CONNECT_TOKEN_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*:(\/\/)?[a-zA-Z0-9.\-*_]+(:[0-9]+)?|[a-zA-Z0-9.\-*_]+(:[0-9]+)?)$/;
+// SV-09: only bare https://host[:port] / wss://host[:port] origins survive.
+// This rejects '*', 'data:', 'blob:', http:/ws: (incl. wildcards), any '*'
+// host wildcard, paths/queries, quotes/semicolons and other header/CSP
+// injection — invalid entries are logged and ignored.
+const CONNECT_ORIGIN_RE = /^(?:https|wss):\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/i;
 
-/** Sanitize a space-separated connect-src extension; drop anything header-unsafe. */
+/** Sanitize a space-separated connect-src extension; drop anything unsafe (logged). */
 export function sanitizeConnectSrcExtra(extra) {
   if (!extra || typeof extra !== 'string') return '';
-  return extra
-    .split(/\s+/)
-    .filter((tok) => CONNECT_TOKEN_RE.test(tok) && (tok.includes('.') || tok.includes(':') || tok.includes('*')))
-    .join(' ');
+  const kept = [];
+  for (const tok of extra.split(/\s+/).filter(Boolean)) {
+    if (CONNECT_ORIGIN_RE.test(tok)) kept.push(tok);
+    else console.warn(`[static] ignoring invalid FRONTEND_CONNECT_SRC_EXTRA entry: ${JSON.stringify(tok.slice(0, 80))}`);
+  }
+  return kept.join(' ');
 }
 
 export function frontendCsp(connectSrcExtra = '') {
@@ -328,6 +339,11 @@ export function serveFrontend(req, res, pathname, frontendDir, opts = {}) {
 
 function sendFrontendFile(req, res, rootReal, target, st, opts) {
   const ext = extname(target).toLowerCase();
+  // SV-09: sourcemaps disclose source — never serve .map unless explicitly enabled.
+  if (ext === '.map' && opts?.serveSourcemaps !== true && process.env.SERVE_SOURCEMAPS !== '1') {
+    plain(res, 404, 'Not Found');
+    return true;
+  }
   const relToRoot = target.slice(rootReal.length + 1).split(sep).join('/');
   const isIndex = ext === '.html' && target.endsWith('index.html');
   const isHashedAsset = relToRoot.startsWith('assets/');
