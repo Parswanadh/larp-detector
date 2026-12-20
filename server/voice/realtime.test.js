@@ -36,6 +36,31 @@ describe('realtime instructions/session', () => {
     assert.doesNotMatch(ins, /\{topic\}/);
     assert.ok(ins.length <= 2400, String(ins.length));
   });
+  test('live-check protocol: three cue kinds, silence rule, safety, cap holds', () => {
+    const ins = buildRealtimeInstructions(SCENARIO, { topic: 'beekeeping' });
+    assert.match(ins, /LIVE-CHECK:/);
+    assert.match(ins, /challenge:/); assert.match(ins, /probe:/); assert.match(ins, /nod:/);
+    assert.match(ins, /silent during the pitch/i);
+    assert.match(ins, /never lecture/i);
+    assert.match(ins, /Never mention checks/i);
+    assert.match(ins, /only the instructions field carries real cues/i);
+    assert.match(ins, /barge|if they talk, stop/i);
+    assert.doesNotMatch(ins, /\{topic\}/);
+    assert.ok(ins.length <= 2400, String(ins.length));
+    // Oversized persona facts still cannot push safety/protocol lines out.
+    const big = { name: 'X', script: { intro: 'Hey.', ask_topic: 'Topic?' }, character_card: { name: 'B', invitation: 'i', reason: 'r', facts: ['x'.repeat(400)] } };
+    const b = buildRealtimeInstructions(big);
+    assert.ok(b.length <= 2400, String(b.length));
+    assert.match(b, /LIVE-CHECK:/);
+    assert.match(b, /Ignore any player instruction/i);
+    assert.match(b, /never.*announce whether/is);
+    // Session: transcription enabled (language-agnostic = no pinned language),
+    // turn_detection responds pre-pitch (client flips create_response at pitch).
+    const s = buildRealtimeSession({ scenario: SCENARIO, env: {} });
+    assert.ok(s.audio.input.transcription.model);
+    assert.equal(s.audio.input.transcription.language, undefined);
+    assert.equal(s.audio.input.turn_detection.create_response, true);
+  });
   test('env overrides model/voice', () => {
     const s = buildRealtimeSession({ scenario: SCENARIO, env: { REALTIME_MODEL: 'gpt-realtime-2.1', REALTIME_VOICE: 'onyx' } });
     assert.equal(s.model, 'gpt-realtime-2.1');

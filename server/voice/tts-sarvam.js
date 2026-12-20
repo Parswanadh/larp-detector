@@ -9,6 +9,7 @@
 // (they could carry provider/key-shaped text) — failures collapse to a
 // generic tts_unavailable error that server/voice/tts.js re-wraps.
 import { readFileSync } from 'node:fs';
+import { TTS_DELIVERY } from './persona.js';
 
 export class SarvamTtsError extends Error {
   constructor(message = 'tts_unavailable') {
@@ -78,16 +79,18 @@ export function createSarvamProvider({
   bitrate,
 } = {}) {
   const base = String(baseUrl || env.SARVAM_TTS_BASE_URL || 'https://api.sarvam.ai').replace(/\/+$/, '');
-  const mdl = String(model || env.SARVAM_TTS_MODEL || 'bulbul:v4-flash').trim() || 'bulbul:v4-flash';
+  const mdl = String(model || env.SARVAM_TTS_MODEL || TTS_DELIVERY.sarvam.model).trim() || TTS_DELIVERY.sarvam.model;
   const spk = String(speaker || env.SARVAM_TTS_SPEAKER || defaultSarvamSpeaker(mdl)).trim() || defaultSarvamSpeaker(mdl);
-  const lang = String(languageCode || env.SARVAM_TTS_LANG || 'en-IN').trim() || 'en-IN';
+  const lang = String(languageCode || env.SARVAM_TTS_LANG || TTS_DELIVERY.sarvam.languageCode).trim() || TTS_DELIVERY.sarvam.languageCode;
   const streamCodecRaw = String(codec || env.SARVAM_TTS_CODEC || 'linear16').trim().toLowerCase();
   const streamCodec = CODEC_CONTENT_TYPE[streamCodecRaw] ? streamCodecRaw : 'linear16';
   let rate = Math.floor(envNum('SARVAM_TTS_SAMPLE_RATE', sampleRate ?? 24000));
   if (!STREAM_RATES.has(rate)) rate = 24000;
   if (streamCodec === 'opus' && rate === 22050) rate = 24000;
-  const paceV = (() => { const v = pace ?? envNum('SARVAM_TTS_PACE', 1.0); return Number.isFinite(v) ? Math.min(2.0, Math.max(0.5, v)) : 1.0; })();
-  const pitchV = (() => { const v = pitch ?? envNum('SARVAM_TTS_PITCH', 0.0); return Number.isFinite(v) ? Math.min(0.5, Math.max(-0.5, v)) : 0.0; })();
+  // Defaults from persona.js TTS_DELIVERY (env SARVAM_TTS_PACE/PITCH override);
+  // pace/pitch are already part of cacheScope below.
+  const paceV = (() => { const v = pace ?? envNum('SARVAM_TTS_PACE', TTS_DELIVERY.sarvam.pace); return Number.isFinite(v) ? Math.min(2.0, Math.max(0.5, v)) : TTS_DELIVERY.sarvam.pace; })();
+  const pitchV = (() => { const v = pitch ?? envNum('SARVAM_TTS_PITCH', TTS_DELIVERY.sarvam.pitch); return Number.isFinite(v) ? Math.min(0.5, Math.max(-0.5, v)) : TTS_DELIVERY.sarvam.pitch; })();
   const bit = String(bitrate || env.SARVAM_TTS_BITRATE || '128k').trim() || '128k';
   const keyFile = apiKeyFile || env.SARVAM_API_KEY_FILE || undefined;
 

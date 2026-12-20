@@ -10,8 +10,13 @@
 import { createHash } from 'node:crypto';
 import { loadApiKey } from '../lib/config.js';
 import { createSarvamProvider, loadSarvamApiKey, SarvamTtsError } from './tts-sarvam.js';
+import { TTS_DELIVERY } from './persona.js';
 
-export const TTS_INSTRUCTIONS = 'Speak casually like a laid-back nightclub bouncer: friendly, unhurried, a little playful.';
+// Persona v2 delivery wiring: OpenAI instructions default to the playful
+// preset from persona.js; TTS_INSTRUCTIONS (env, at import or via the
+// provider `env`/`instructions` opt) overrides it.
+export const TTS_INSTRUCTIONS = (typeof process.env.TTS_INSTRUCTIONS === 'string' && process.env.TTS_INSTRUCTIONS.trim())
+  ? process.env.TTS_INSTRUCTIONS.trim() : TTS_DELIVERY.openai.instructions;
 export class TtsError extends Error {
   constructor(message = 'tts_unavailable') { super(message); this.name = 'TtsError'; this.code = 'tts_unavailable'; this.status = 503; }
 }
@@ -81,7 +86,7 @@ function createOpenAiProvider({
   streamFormat, env = process.env,
 } = {}) {
   const base = String(baseUrl || env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const mdl = String(model || env.TTS_MODEL || 'gpt-4o-mini-tts').trim() || 'gpt-4o-mini-tts';
+  const mdl = String(model || env.TTS_MODEL || TTS_DELIVERY.openai.model).trim() || TTS_DELIVERY.openai.model;
   const vc = String(voice || env.TTS_VOICE || 'marin').trim() || 'marin';
   const fmtRaw = String(streamFormat || env.TTS_STREAM_FORMAT || 'pcm').trim().toLowerCase();
   const allowed = new Set(['pcm', 'aac', 'opus', 'mp3', 'wav', 'flac']);
@@ -92,7 +97,8 @@ function createOpenAiProvider({
     contentType: CT[fmt], sampleRate: fmt === 'pcm' ? 24000 : undefined, channels: fmt === 'pcm' ? 1 : undefined,
   };
   const bufferMeta = { provider: 'openai', model: mdl, voice: vc, codec: 'mp3', contentType: 'audio/mpeg', sampleRate: undefined };
-  const instr = instructions !== undefined ? instructions : TTS_INSTRUCTIONS;
+  const envInstr = (typeof env?.TTS_INSTRUCTIONS === 'string' && env.TTS_INSTRUCTIONS.trim()) ? env.TTS_INSTRUCTIONS.trim() : null;
+  const instr = instructions !== undefined ? instructions : (envInstr ?? TTS_INSTRUCTIONS);
 
   async function resolveKey() {
     if (apiKey) return apiKey;
@@ -120,7 +126,9 @@ function createOpenAiProvider({
   }
   return {
     name: 'openai', model: mdl, voice: vc, streamMeta, bufferMeta,
-    cacheScope: `openai|${mdl}|${vc}`,
+    // Delivery params are part of the identity: changing instructions must
+    // never serve audio synthesized under the old delivery.
+    cacheScope: `openai|${mdl}|${vc}|${instr || ''}`,
     openStream: (text, { signal } = {}) => open('/audio/speech', text, fmt, signal),
     openBuffer: (text, { signal } = {}) => open('/audio/speech', text, 'mp3', signal),
   };

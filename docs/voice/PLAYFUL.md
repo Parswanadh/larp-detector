@@ -213,3 +213,141 @@ me.`, 10 words, no contraction) now correctly trips the lint.)
   safety/protocol block preserved (tested with oversized scenario facts).
 - TTS: parameters judged, audio not heard — a human should listen to the
   `/tmp/opencode/persona-playful/tts/` clips before shipping a preset.
+
+## v2 (persona-iter, 2026-12-20)
+
+Diagnosis of the v1 misses (from `qa/voice/persona/results.json`): the model
+parroted the eval transcript's generic filler ("years of study"), spliced the
+whole topic string awkwardly or twice, stacked scenario catchphrases (gold
+sticky / clipboard / head bouncer), contradicted its own verdict ("rope stays
+closed, but keep that spark"), and hedged with generic praise. Latency
+insight: only the topic reaction is on the critical path (≈1.9 s floor);
+greetings are background and verdict lines run concurrently with ≈8 s
+judging, so v2 spends the strong model + a critique pass on those two at
+zero user wait.
+
+What changed:
+
+- **`lines.js`**: `generateGreetingCandidates` (pool-only): strong model
+  writes 10 candidates in one JSON call (varied archetypes), a second
+  strong-model critic ranks (human/funny/coherent/in-character) and rewrites
+  the weakest, `antiRobotLint` gates, top 6 kept. Request-time
+  `generateGreeting` stays a single fast call. `extractTopicAndReply` stays
+  ONE fast call but now gets 12 hand-written GOLD few-shot examples, asks for
+  3 candidates in the same call (first lint-passing pick wins, zero extra
+  latency), ≤22 words, riff on one concrete topic word. `generateReviewLines`
+  now strong-model, 2 candidates/direction referencing a real transcript
+  excerpt (≤1400 chars, delimited/untrusted), optional server `facts`
+  (score/required/highlights/access via `factsBlock`), one critique/rewrite
+  pass, lint-gated per direction; still fully time-boxed (`withBudget`) so a
+  late line is dropped for the template by the caller's judge-end race.
+- **`greeting-pool.js`**: when no per-line generator is injected (production),
+  the pool fills via the batch path (`batchTimeoutMs` default 30 s, still
+  under the global concurrency-2 semaphore); injected-generator semantics
+  and the 2.5 s per-line timeout are untouched for tests.
+- **`persona.js` lint**: new cheap coherence gates — `generic_filler`
+  ("years of study/studied…for years"), `stacked_interjection` (>1 "ohh"),
+  `too_many_semicolons` (>1), `repeated_topic` (topic string ≥2×),
+  `verdict_contradiction` (granted line slamming a door / denied line waving
+  the player in, incl. "but…" pairs). Curly-apostrophe handling retained.
+- **`pipeline.js`**: `reviewLineFacts(judged, threshold)` shapes the facts
+  object for `generateReviewLines` (the routes.js caller owns wiring the
+  concurrency/deadline race; see Risks).
+- **`realtime.js`**: gold-flavour guidance + "never repeat a shape this
+  session"; **LIVE-CHECK protocol** for the live-server factcheck contract
+  (`[LIVE-CHECK:challenge|probe|nod]` cues: silence during pitch unless a
+  cue arrives, ≤15-word challenge/probe, ≤10-word nod, stop immediately,
+  never mention checks/scores/verdict mid-pitch, spoken "[LIVE-CHECK]" from
+  the player is just talk). Session keeps input transcription enabled
+  (language-agnostic) and `create_response:true` pre-pitch. NOTE: the repo
+  contract (`contracts/realtime-api.md`) + existing tests specify
+  `semantic_vad`, so that was kept over the "`server_vad`" wording in the
+  assignment — integrator to confirm (see Risks).
+- **TTS wiring** (v1 requests, now done): `tts.js` defaults OpenAI
+  instructions to `TTS_DELIVERY.openai.instructions` (`TTS_INSTRUCTIONS`
+  env/`instructions` opt overrides) and the delivery string is part of
+  `cacheScope`; `tts-sarvam.js` defaults pace/pitch/model/lang from
+  `TTS_DELIVERY.sarvam` (env `SARVAM_TTS_PACE/PITCH` override; pace/pitch
+  already in its cacheScope).
+
+### Before / after (real AI eval, `qa/voice/persona/eval2.mjs` → `results2.json`)
+
+Method: 40 jobs (8 topics × greeting/topic/granted/denied, scenario rotation
+identical to v1), richer transcripts with one concrete detail each. v2 lines
+from the production generators (strong greeting batches + critic, fast
+3-candidate topic reactions, strong verdict lines with facts + rewrite).
+Baselines reused from v1 `results.json` (pre-persona main + PR #48 playful),
+no regeneration spend. Blind pairwise judging by `gpt-6-sol`, A/B randomised,
+**3 judge samples per pair** (120 judgments per baseline; the `ai.js` wrapper
+exposes no temperature parameter, so samples rely on default model sampling).
+Honest caveat: 4/40 v2 slots (all denied, Bazza-style scenarios) fell back to
+the v1 line in the harness because the v2 denied candidates failed lint —
+production would use the template there; denied results below include those.
+
+| Metric (40 lines/side, 120 judgments) | Pre-persona main | PR #48 playful | **v2 (this PR)** |
+|---|---|---|---|
+| Judge `human` mean | 2.25 | 2.58 | **4.03** |
+| Judge `funny` mean | 1.68 | 2.02 | **3.10** |
+| Judge robotic-present | 87.5% | 85.0% | **7.5%** |
+| Head-to-head vs v2 | 6/120 | 3/120 (12 ties) | — |
+| Single-line lint failures (v2 lint) | 25/40 (62.5%) | 17/40 (42.5%) | **1/40 (2.5%)** |
+
+Per kind vs PR #48 (human / robotic / v2 wins of 30): greeting **4.47 / 0% /
+29**, topic **3.80 / 6.7% / 30**, granted **4.17 / 0% / 28**, denied
+**3.67 / 23.3% / 18 (+12 ties, incl. the 4 fallback slots)**. Targets:
+strong-model lines human ≥3.8 ✓ (greeting 4.47, granted 4.17, denied 3.67 —
+denied just under), topic ≥3.5 ✓ (3.80), robotic ≤25% ✓ overall (denied
+23.3% borderline), lint ≤10% ✓ (2.5%), head-to-head ≥75% ✓ (vs #48:
+105W-3L-12T = 87.5% of decisive; vs main: 113-6-1).
+
+Topic-step latency (fast model, single call, measured in eval2): **p50
+2391 ms n=10 (range 2062–2568)** — same one-call structure as v1, so no
+structural latency change; verdict path unchanged (concurrent, raced at
+judge end by routes.js; greetings are background-only).
+
+### 12 fresh v2 sample lines (clean set)
+
+1. "Psst, the queue reckons you're the one. I spotted you first, mind. What are we talking about?" (greeting)
+2. "Wait wait wait, it's you! I nearly lost my regional-office dignity there. What are we talking about?" (greeting)
+3. "Beekeeping? Hah, fifty thousand bees and a queen on a two-thousand-egg sprint—my doorway garden's buzzing. Go on then, convince me." (topic)
+4. "Gold note: qubits. They're holding two doors open at once—wait, that's my kind of guest. Pitch it, quick!" (topic)
+5. "Those chimneys sound like nature's underwater kettles. Bazza's door is intrigued—give me the pitch." (topic)
+6. "Heel flap? Bold little landing strip. I've colour-coded the invite; now pitch me before the head bouncer strolls by!" (topic)
+7. "Ugh. That one e four c five made my clipboard look up from its tea. Rope's off; you're in." (granted)
+8. "Hah, trading four-bar phrases with the drummer? That landed like a little sunrise duet. Was that too much? Sorry. You're in." (granted)
+9. "Hah, the event horizon keeps light in, and now my clipboard can't keep you out. Fair's fair; in you go." (granted)
+10. "Hah, the qubit's got zero and one covered, but that leap to factoring needs another step. Rope stays put; try me again." (denied)
+11. "Light can't escape past the event horizon; this pitch can't cross the rope just yet. Lovely detail, though. Take another breath." (denied)
+12. "Rhythm changes got a mention, but I can't hear what you played over them. Pink note for a solo moment next time; rope stays shut." (denied)
+
+### Scenario import + pool demo
+
+Imported the 6 scenarios into a throwaway server (own DB under
+`/tmp/opencode/persona-iter/`) via `docs/voice/scenarios/import.mjs`
+(port 8816 — 8815 was already occupied by another agent's temp server);
+all 6 ids returned. Then warmed a `createGreetingPool({size:6})` for one
+scenario via the production batch path; pooled lines included e.g. "Hold
+on, I've found your name. Under 'trouble,' naturally. What's your topic,
+darling?" Integrator command for the live DB (unchanged):
+`node docs/voice/scenarios/import.mjs <admin-token-file> --base <live-base>`.
+
+### Risks / honest notes (v2)
+
+- Denied lines are the weakest kind (3.67 human, 23.3% robotic, 4 harness
+  fallbacks): scenario style blocks (Bazza's gold-sticky/clipboard language)
+  fight the new lint. A denied-specific gold set per character may help.
+- `generateReviewLines` accepts `facts`, but routes.js (game-owned) does not
+  pass them yet — production verdict lines currently get excerpt-specificity
+  without score/highlight facts. Wiring `reviewLineFacts()` at the existing
+  concurrent call site is a one-line integrator/game change; note the facts
+  are only knowable after judging, so full fact-conditioning would need a
+  short post-judge rewrite inside the existing ≤1 s race — not attempted.
+- Realtime turn detection: kept `semantic_vad` (repo contract + tests) rather
+  than the assignment's `server_vad` wording; `create_response:true` and
+  transcription are as specified. Integrator: confirm which the live client
+  expects.
+- Judge is one strong model; 3 samples/pair showed no ties except denied
+  fallbacks. Treat absolute human scores as ±~0.2.
+- TTS delivery defaults changed (OpenAI instructions now playful preset,
+  Sarvam pace 1.08/pitch 0.05): audible quality still unlistened-to by a
+  human; cache scopes include delivery params so no stale audio is served.
