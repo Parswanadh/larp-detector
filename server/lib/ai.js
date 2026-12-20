@@ -89,8 +89,16 @@ export function createAi({
   const maxRetries = Number.isFinite(retries) ? Math.max(0, Math.floor(retries)) : 2;
   const sleep = sleepImpl || ((ms, signal) => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new AiError('aborted', { code: 'aborted', retryable: false })); return; }
-    const onAbort = () => { clearTimeout(timer); reject(new AiError('aborted', { code: 'aborted', retryable: false })); };
-    const timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { if (timer) clearTimeout(timer); reject(new AiError('aborted', { code: 'aborted', retryable: false })); };
+    // R2-05: Infinity means "no timeout": never schedule it (Node clamps
+    // setTimeout(Infinity) to ~1ms, instantly timing out every attempt).
+    // A non-finite sleep simply waits until the caller aborts.
+    let timer = null;
+    if (Number.isFinite(ms) && ms > 0) {
+      timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, ms);
+    } else if (Number.isFinite(ms)) {
+      resolve(); return;
+    }
     signal?.addEventListener?.('abort', onAbort, { once: true });
   }));
 
@@ -160,7 +168,12 @@ export function createAi({
       const attemptMs = Math.min(resolved.timeoutMs, remainingMs);
       const controller = new AbortController();
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, attemptMs);
+      // R2-05: attemptMs is Infinity when timeouts are disabled (explicit
+      // Infinity timeout/totalTimeout). setTimeout(Infinity) is clamped to
+      // ~1ms by Node, so only schedule a timer for finite budgets.
+      const timer = Number.isFinite(attemptMs)
+        ? setTimeout(() => { timedOut = true; controller.abort(); }, attemptMs)
+        : null;
       const onExternalAbort = () => controller.abort();
       externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
       let cleaned = false;
