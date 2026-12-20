@@ -110,7 +110,7 @@ describe('auth, seed and headers', () => {
   test('health works without auth', async () => {
     const r = await s.call('GET', '/api/health', { token: null });
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, rubric_version: 1 });
+    assert.deepEqual(r.json, { ok: true, rubric_version: 1, ai_configured: false });
   });
 
   test('missing, wrong, malformed and right token', async () => {

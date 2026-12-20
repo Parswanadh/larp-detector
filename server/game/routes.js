@@ -1,0 +1,511 @@
+// Public + admin game routes per contracts/game-api.md
+import { randomBytes, createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { isAuthorized } from '../auth.js';
+import { ApiError, discardBody, notFound, sendJson, unauthorized, validationFailed } from '../rules/http.js';
+import { slugify } from '../rules/validate.js';
+import { transaction, nowIso } from '../db.js';
+import { getScenario, getThreshold, publicScenario, rowToScenario, setThreshold } from './db.js';
+import { RateLimiter, clientIp } from './limits.js';
+import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
+  extractTopicPhrase, pickBandLocal, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, wordCount } from './pipeline.js';
+
+const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
+const isObj = v => v!==null && typeof v==='object' && !Array.isArray(v);
+const bad = (details)=>validationFailed(details);
+
+function decodeSeg(s){ try{return decodeURIComponent(s);}catch{throw notFound();} }
+
+async function readJsonOptional(req, {required=false}={}) {
+  // bounded read (reuse simple)
+  const chunks=[]; let size=0;
+  for await (const c of req) { size+=c.length; if(size>64*1024) throw new ApiError(413,'payload_too_large','Request body too large'); chunks.push(c); }
+  const raw=Buffer.concat(chunks).toString('utf8');
+  if (!raw.trim()) { if(required) throw bad([{field:'(body)',message:'JSON object body required'}]); return {}; }
+  let p; try{p=JSON.parse(raw);}catch{throw bad([{field:'(body)',message:'invalid JSON'}]);}
+  if(!isObj(p)) throw bad([{field:'(body)',message:'must be a JSON object'}]);
+  return p;
+}
+async function drainRaw(req){
+  try{ for await(const _ of req){ if(_.length>0){} } }catch{}
+}
+
+function validateScenarioObject(body, {partial=false, existing=null}={}) {
+  const errors=[]; const allowed=['name','mission','character_card','enabled','script','templates'];
+  if(!isObj(body)) return {errors:[{field:'(body)',message:'must be a JSON object'}], value:{}};
+  for(const k of Object.keys(body)) if(!allowed.includes(k)) errors.push({field:k,message:'unknown field'});
+  const merged = existing ? {...existing, ...body} : {...body};
+  // helpers
+  const reqStr=(obj,key,field,max=2000,min=1)=>{
+    const v=obj?.[key];
+    if(typeof v!=='string'||v.trim().length<min||v.trim().length>max) errors.push({field,message:`must be a string ${min}-${max} characters`});
+    else return v.trim();
+  };
+  const out={};
+  if(!partial || 'name' in body) out.name=reqStr(body,'name','name',120,2);
+  if(!partial || 'mission' in body) out.mission=reqStr(body,'mission','mission',500,1);
+  if('enabled' in body){ if(typeof body.enabled!=='boolean') errors.push({field:'enabled',message:'must be a boolean'}); else out.enabled=body.enabled; }
+  else if(!partial) out.enabled=true;
+  if('character_card' in body || !partial){
+    const cc = body.character_card;
+    if(cc===null) out.character_card=null;
+    else if(!isObj(cc)) errors.push({field:'character_card',message:'must be an object or null'});
+    else {
+      for(const k of Object.keys(cc)) if(!['name','invitation','reason','facts'].includes(k)) errors.push({field:`character_card.${k}`,message:'unknown field'});
+      const n=reqStr(cc,'name','character_card.name',120,1), inv=reqStr(cc,'invitation','character_card.invitation',500,1), rs=reqStr(cc,'reason','character_card.reason',500,1);
+      let facts=[];
+      if(!Array.isArray(cc.facts)||cc.facts.length<1||cc.facts.length>10||cc.facts.some(f=>typeof f!=='string'||!f.trim()))
+        errors.push({field:'character_card.facts',message:'must be 1-10 non-empty strings'});
+      else facts=cc.facts.map(f=>f.trim());
+      out.character_card={name:n,invitation:inv,reason:rs,facts};
+    }
+  }
+  const checkScript=(script, fieldPrefix='script')=>{
+    if(!isObj(script)){ errors.push({field:fieldPrefix,message:'must be an object'}); return null; }
+    for(const k of Object.keys(script)) if(!['intro','ask_topic','start_larp','thinking','judging_lines'].includes(k)) errors.push({field:`${fieldPrefix}.${k}`,message:'unknown field'});
+    const o={};
+    o.intro=reqStr(script,'intro','script.intro'); o.ask_topic=reqStr(script,'ask_topic','script.ask_topic');
+    o.start_larp=reqStr(script,'start_larp','script.start_larp'); o.thinking=reqStr(script,'thinking','script.thinking');
+    if(typeof o.start_larp==='string' && !o.start_larp.includes('{topic}')) errors.push({field:'script.start_larp',message:'must contain {topic}'});
+    const jl=script.judging_lines;
+    if(!Array.isArray(jl)||jl.length<2||jl.length>5||jl.some(x=>typeof x!=='string'||!x.trim())) errors.push({field:'script.judging_lines',message:'must be 2-5 non-empty strings'});
+    else o.judging_lines=jl.map(x=>x.trim());
+    return o;
+  };
+  const checkTemplates=(t)=>{
+    if(!isObj(t)){ errors.push({field:'templates',message:'must be an object'}); return null; }
+    for(const k of Object.keys(t)) if(!BANDS.includes(k)) errors.push({field:`templates.${k}`,message:'unknown field'});
+    const o={};
+    for(const b of BANDS){
+      const v=t[b];
+      if(!Array.isArray(v)||v.length<1||v.length>5||v.some(x=>typeof x!=='string'||!x.trim()))
+        errors.push({field:`templates.${b}`,message:'must be present with 1-5 non-empty strings'});
+      else o[b]=v.map(x=>x.trim());
+    }
+    return o;
+  };
+  if(!partial || 'script' in body) out.script=checkScript(body.script);
+  if(!partial || 'templates' in body) out.templates=checkTemplates(body.templates);
+  if(partial && existing && errors.length===0){
+    // full validation of merged object too
+    const mErrors=[];
+    // reuse checks by validating merged as full (collect separately if needed)
+    const saved=errors.length;
+    const s=checkScript(merged.script); const t=checkTemplates(merged.templates);
+    if(!s||!t||errors.length>saved){ /* already recorded */ }
+    else { out.script=out.script ?? s; out.templates=out.templates ?? t; }
+    // name/mission from merged if not overridden already validated above when present; if merged name invalid captured? check:
+    if(typeof merged.name!=='string'||merged.name.trim().length<2) errors.push({field:'name',message:'must be 2-120 characters'});
+    if(typeof merged.mission!=='string'||!merged.mission.trim()) errors.push({field:'mission',message:'must be a non-empty string'});
+  }
+  if(partial && !Object.keys(body).some(k=>allowed.includes(k)) && errors.length===0)
+    errors.push({field:'(body)',message:'at least one field is required'});
+  return {errors, value:out, merged};
+}
+
+export function createGameHandler(opts={}) {
+  const { db, adminToken, ai=null, deps={}, mediaDir, rulesService=null } = opts;
+  const maxClipBytes = opts.maxClipBytes ?? (Number(process.env.MAX_CLIP_BYTES)||25*1024*1024);
+  const concurrency = opts.jobConcurrency ?? (Number(process.env.JOB_CONCURRENCY)||2);
+  const sessionTtlMs = opts.sessionTtlMs ?? 30*60*1000;
+  const retentionDays = opts.reportRetentionDays ?? (Number(process.env.REPORT_RETENTION_DAYS)||30);
+  const corsOrigins = opts.corsOrigins ?? process.env.CORS_ORIGINS ?? '';
+  const resolver = createDepResolver(deps);
+  const limiter = new RateLimiter(opts.rateLimit || {});
+  limiter.start(opts.rateLimitPruneMs || 60000);
+  const aiConfigured = () => ai!=null;
+  const mediaRoot = mediaDir || process.env.MEDIA_DIR || resolve('data/media');
+
+  const corsOriginFor=(req)=>{
+    if(!corsOrigins) return '*';
+    const list=String(corsOrigins).split(',').map(s=>s.trim()).filter(Boolean);
+    if(!list.length) return '*';
+    const o=req.headers.origin;
+    if(o && list.includes(o)) return o;
+    return list[0];
+  };
+  const setCors=(req,res,publicRoute=true)=>{
+    res.setHeader('Access-Control-Allow-Origin', corsOriginFor(req));
+    res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', publicRoute?'Content-Type':'Content-Type, Authorization');
+    res.setHeader('Vary','Origin');
+  };
+
+  // ---------- db helpers ----------
+  const getSessionRow=(id)=>db.prepare('SELECT * FROM sessions WHERE id=?').get(id);
+  async function removeSessionFiles(row){
+    if(!row) return;
+    const removeFile = await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+    for(const p of [row.topic_clip_path,row.larp_clip_path]) if(p) { try{await removeFile(p);}catch{} }
+  }
+  async function deleteSessionRow(id){
+    const row=getSessionRow(id); if(!row) return;
+    await removeSessionFiles(row);
+    db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+  }
+  function requireSession(id, {forRequest=true}={}) {
+    const row=getSessionRow(id);
+    if(!row) throw notFound('Session not found');
+    const expired = new Date(row.expires_at).getTime() <= Date.now();
+    const unfinished = !['done','error'].includes(row.status);
+    if(forRequest && expired && unfinished){
+      // delete then gone (async file cleanup fire-and-forget handled by caller? do sync-ish here via promise)
+      removeSessionFiles(row).finally(()=>{ try{db.prepare('DELETE FROM sessions WHERE id=?').run(id);}catch{} });
+      throw new ApiError(410,'gone','Session expired');
+    }
+    return row;
+  }
+  function randomEnabledScenario(excludeId){
+    let row;
+    if(excludeId) row=db.prepare('SELECT * FROM scenarios WHERE enabled=1 AND id!=? ORDER BY RANDOM() LIMIT 1').get(excludeId);
+    else row=db.prepare('SELECT * FROM scenarios WHERE enabled=1 ORDER BY RANDOM() LIMIT 1').get();
+    if(!row) row=db.prepare('SELECT * FROM scenarios WHERE enabled=1 ORDER BY RANDOM() LIMIT 1').get();
+    return rowToScenario(row);
+  }
+  function latestRubricVersion(){ return rulesService ? rulesService.latestVersion() : (db.prepare('SELECT MAX(version) AS v FROM rubric_versions').get()?.v ?? 0); }
+  function activeRubricForSession(session){
+    if(rulesService && session?.rubric_version){
+      try{
+        const v=rulesService.getVersion(session.rubric_version);
+        const rules=v.rules.filter(r=>r.enabled);
+        const total=rules.reduce((s,r)=>s+r.weight,0);
+        return {version:v.version,total_weight:total,rules:rules.map(r=>({...r,weight_share: total?Math.round(r.weight/total*1000)/10:0}))};
+      }catch{}
+    }
+    return rulesService ? rulesService.activeRubric() : {version:session?.rubric_version||0,total_weight:0,rules:[]};
+  }
+
+  // ---------- pipeline jobs ----------
+  async function processTopic(sessionId, saved) {
+    // handled synchronously in route; this kept for symmetry
+    return saved;
+  }
+  async function runSubmitJob(sessionId) {
+    const row0=getSessionRow(sessionId); if(!row0) return;
+    const t0=Date.now(); let timings={extract:0,transcribe:0,claims:0,rules:0,total:0};
+    let rawPath=row0.larp_clip_path; let extractedPath=null;
+    const removeFile = await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+    try {
+      if(!aiConfigured()) throw aiUnavailable();
+      const extractAudio = await resolver.resolve('extractAudio');
+      const transcribeClip = await resolver.resolve('transcribeClip');
+      const judgeEncounter = await resolver.resolve('judgeEncounter');
+      const models = await resolveModels(deps.models || opts.models);
+      const row=getSessionRow(sessionId); if(!row) return;
+      const scenario=getScenario(db,row.scenario_id);
+      const threshold=getThreshold(db);
+      await mkdir(mediaRoot,{recursive:true});
+      extractedPath = join(mediaRoot, `${randomBytes(8).toString('hex')}.ogg`);
+      let te=Date.now();
+      const ex = await extractAudio(rawPath, extractedPath);
+      timings.extract=Date.now()-te;
+      const audioPath = ex?.path || extractedPath;
+      if(audioPath && audioPath!==extractedPath) extractedPath=audioPath;
+      te=Date.now();
+      const tr = await transcribeClip({ai, filePath: audioPath});
+      timings.transcribe=Date.now()-te;
+      const transcript = String(tr?.text ?? '');
+      const rubric = activeRubricForSession(row);
+      const tj=Date.now();
+      const judged = await judgeEncounter({ai, rubric, transcript, topic: row.topic||'', scenario, threshold, sessionId, models});
+      const judgeMs=Date.now()-tj;
+      timings.claims = judged?.timings_ms?.claims ?? judged?.timings_ms?.verify ?? 0;
+      timings.rules = judged?.timings_ms?.rules ?? judgeMs;
+      timings.total = Date.now()-t0;
+      if(judged?.timings_ms) timings={...timings, ...judged.timings_ms, extract:timings.extract, transcribe:timings.transcribe, total: timings.total};
+      const bluff = Number(judged?.bluff_score ?? 100);
+      const verdict = judged?.verdict || 'suspicious';
+      const injection = judged?.injection || {detected:false,matches:[]};
+      const band = judged?.band || pickBandLocal({bluff_score:bluff,verdict,threshold,injection});
+      const access = judged?.access || accessFor({bluff_score:bluff,verdict,threshold,injection});
+      let review_line = judged?.review_line;
+      if(!review_line && scenario) review_line=renderTemplate(scenario,band,row.topic||'',sessionId);
+      review_line=String(review_line||'').replace(/\s+/g,' ').trim().slice(0,240);
+      const highlights=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>sanitizeTopicLocal(String(h)).slice(0,120)).filter(Boolean);
+      // note sanitizeTopicLocal caps 60; highlights need 120 - redo plain:
+      const hl=(Array.isArray(judged?.highlights)?judged.highlights:[]).slice(0,3).map(h=>String(h).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,120)).filter(Boolean);
+      const topicTranscriptRow=db.prepare("SELECT text FROM transcripts WHERE session_id=? AND phase='topic'").get(sessionId);
+      const report={
+        session_id:sessionId, scenario_id:row.scenario_id, topic:row.topic||'',
+        created_at: nowIso(), rubric_version: row.rubric_version,
+        bluff_score: bluff, verdict, confidence: Number(judged?.confidence ?? 0),
+        access, band, review_line, highlights: hl,
+        summary: judged?.summary || '',
+        rule_scores: judged?.rule_scores || [],
+        not_evaluated: judged?.not_evaluated || [],
+        claim_checks: judged?.claim_checks || [],
+        injection,
+        transcripts:{topic: topicTranscriptRow?.text||'', larp: transcript},
+        threshold, models: judged?.models || models,
+        timings_ms: timings,
+        usage: judged?.usage || {calls:0,input_tokens:0,output_tokens:0,audio_seconds:0},
+      };
+      transaction(db,()=>{
+        const cur=getSessionRow(sessionId); if(!cur) throw notFound('Session gone');
+        db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId,'larp',transcript);
+        const insC=db.prepare(`INSERT INTO claim_checks(session_id,claim_id,claim,quote,type,verdict,confidence,correction,rationale,model,escalated) VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
+        for(const c of report.claim_checks){
+          insC.run(sessionId, String(c.id??''), String(c.claim??''), c.quote??null, String(c.type??'world_fact'), String(c.verdict??'unverifiable'), Number(c.confidence??0), c.correction??null, c.rationale??null, c.model??null, c.escalated?1:0);
+        }
+        db.prepare(`INSERT INTO reports(session_id,scenario_id,topic,created_at,rubric_version,bluff_score,verdict,confidence,access,review_line,report_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(session_id) DO UPDATE SET bluff_score=excluded.bluff_score,verdict=excluded.verdict,confidence=excluded.confidence,access=excluded.access,review_line=excluded.review_line,report_json=excluded.report_json`)
+          .run(sessionId, report.scenario_id, report.topic, report.created_at, report.rubric_version, bluff, verdict, report.confidence, access, review_line, JSON.stringify(report));
+        db.prepare("UPDATE sessions SET status='done', error_message=NULL, larp_clip_path=NULL, updated_at=? WHERE id=?").run(nowIso(),sessionId);
+      });
+    } catch(err) {
+      try{ db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE id=?").run(GENERIC_ERROR, nowIso(), sessionId); }catch{}
+    } finally {
+      if(rawPath) try{await removeFile(rawPath);}catch{}
+      if(extractedPath && extractedPath!==rawPath) try{await removeFile(extractedPath);}catch{}
+    }
+  }
+  const queue = new JobQueue(concurrency, runSubmitJob);
+
+  async function sweepNow() {
+    const now=new Date();
+    // expired unfinished
+    const rows=db.prepare('SELECT * FROM sessions').all();
+    for(const r of rows){
+      const expired=new Date(r.expires_at).getTime()<=now.getTime();
+      if(expired && !['done','error'].includes(r.status)) await deleteSessionRow(r.id);
+    }
+    // old reports
+    const cutoff=new Date(now.getTime()-retentionDays*24*3600*1000).toISOString();
+    try{
+      const old=db.prepare('SELECT session_id FROM reports WHERE created_at < ?').all(cutoff);
+      for(const o of old){ db.prepare('DELETE FROM reports WHERE session_id=?').run(o.session_id); }
+      if(old.length) {
+        // delete done/error sessions whose report removed and expired
+        for(const o of old){ const s=getSessionRow(o.session_id); if(s && ['done','error'].includes(s.status)) db.prepare('DELETE FROM sessions WHERE id=?').run(o.session_id); }
+      }
+    }catch{}
+    try{ const sweepDir=await resolver.resolve('sweepDir'); await sweepDir(mediaRoot, retentionDays*24*3600*1000); }catch{}
+  }
+  const sweepTimer=setInterval(()=>{ sweepNow().catch(()=>{}); }, opts.sweepIntervalMs ?? 60000);
+  sweepTimer.unref?.();
+
+  async function close(){
+    clearInterval(sweepTimer); limiter.stop();
+    await queue.close(5000).catch(()=>{});
+  }
+
+  // ---------- route handling ----------
+  async function handle(req,res,pathname,urlObj) {
+    const method=req.method;
+    const parts=pathname.split('/').filter(Boolean).map(decodeSeg); // ['api',...]
+    const rest=parts.slice(1);
+    const isPublicPath = (rest[0]==='scenarios'&&rest[1]==='random') || rest[0]==='sessions' || (rest[0]==='health'&&rest.length===1);
+    // OPTIONS preflight for game paths
+    if(method==='OPTIONS' && (isPublicPath || ['settings','scenarios','reports'].includes(rest[0]))){
+      setCors(req,res,isPublicPath); res.writeHead(204); res.end(); return true;
+    }
+    // health (no auth, not rate limited)
+    if(method==='GET'&&rest.length===1&&rest[0]==='health'){
+      setCors(req,res,true);
+      return sendJson(res,200,{ok:true,rubric_version:latestRubricVersion(),ai_configured:aiConfigured()});
+    }
+    // public scenario random
+    if(method==='GET'&&rest.length===2&&rest[0]==='scenarios'&&rest[1]==='random'){
+      setCors(req,res,true);
+      const rl=limiter.check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); throw new ApiError(429,'rate_limited','Too many requests'); }
+      const s=randomEnabledScenario();
+      if(!s) throw notFound('No enabled scenario');
+      return sendJson(res,200,publicScenario(s));
+    }
+    // public sessions
+    if(rest[0]==='sessions'){
+      setCors(req,res,true);
+      const rl=limiter.check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+      if(rest.length===1 && method==='POST'){
+        const body=await readJsonOptional(req);
+        for(const k of Object.keys(body)) if(k!=='scenario_id') throw bad([{field:k,message:'unknown field'}]);
+        let scenario;
+        if(body.scenario_id!==undefined){
+          if(typeof body.scenario_id!=='string'||!body.scenario_id) throw bad([{field:'scenario_id',message:'must be a non-empty string'}]);
+          scenario=getScenario(db,body.scenario_id);
+          if(!scenario||!scenario.enabled) throw notFound('Scenario not found');
+        } else {
+          scenario=randomEnabledScenario(); if(!scenario) throw notFound('No enabled scenario');
+        }
+        const id=randomBytes(16).toString('base64url');
+        const ts=nowIso(); const exp=new Date(Date.now()+sessionTtlMs).toISOString();
+        db.prepare(`INSERT INTO sessions(id,scenario_id,rubric_version,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?)`)
+          .run(id,scenario.id,latestRubricVersion(),'created',ts,exp,ts);
+        return sendJson(res,201,{session_id:id,scenario_id:scenario.id,expires_at:exp});
+      }
+      if(rest.length===2 && method==='DELETE'){
+        const id=rest[1]; await deleteSessionRow(id); res.writeHead(204); res.end(); return true;
+      }
+      if(rest.length===3 && rest[2]==='result' && method==='GET'){
+        const row=requireSession(rest[1]);
+        if(row.status==='done'){
+          const rep=db.prepare('SELECT * FROM reports WHERE session_id=?').get(row.id);
+          if(rep){ let rj={}; try{rj=JSON.parse(rep.report_json);}catch{}
+            res.setHeader('Cache-Control','no-store');
+            return sendJson(res,200,{status:'done',access:rep.access,review_line:rep.review_line,highlights:rj.highlights||[]});
+          }
+          return sendJson(res,200,{status:'processing'});
+        }
+        if(row.status==='error') return sendJson(res,200,{status:'error',message:GENERIC_ERROR});
+        return sendJson(res,200,{status:'processing'});
+      }
+      if(rest.length===3 && rest[2]==='topic' && method==='POST'){
+        const sessionId=rest[1];
+        const row=requireSession(sessionId);
+        if(!['created','topic_done'].includes(row.status)){ await drainRaw(req); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        if(!aiConfigured()){ /* still validate media first via saveBody below, then 503 */ }
+        const saveBody=await resolver.resolve('saveBody');
+        let saved;
+        try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
+        catch(e){ if(e?.status&&e?.code) throw e; if(e instanceof ApiError) throw e; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        const filePath=saved.filePath||saved.path;
+        let extractedPath=null;
+        try{
+          if(!aiConfigured()) throw aiUnavailable();
+          const extractAudio=await resolver.resolve('extractAudio');
+          const transcribeClip=await resolver.resolve('transcribeClip');
+          const models=await resolveModels(deps.models||opts.models);
+          await mkdir(mediaRoot,{recursive:true});
+          extractedPath=join(mediaRoot,`${randomBytes(8).toString('hex')}.ogg`);
+          const ex=await extractAudio(filePath,extractedPath);
+          const audioPath=ex?.path||extractedPath; if(audioPath!==extractedPath) extractedPath=audioPath;
+          const tr=await transcribeClip({ai,filePath:audioPath});
+          const transcript=String(tr?.text??'');
+          const wc = typeof tr?.word_count==='number' ? Math.min(tr.word_count, wordCount(transcript)||tr.word_count) : wordCount(transcript);
+          // fewer than 1 intelligible word: text empty/whitespace => wc 0. If transcript has words use wordCount.
+          const effectiveWc = wordCount(transcript);
+          if(effectiveWc<1) throw new ApiError(422,'no_speech','No intelligible speech detected');
+          let sanitizeTopic=deps.sanitizeTopic;
+          if(!sanitizeTopic){ try{sanitizeTopic=await resolver.resolve('sanitizeTopic');}catch{sanitizeTopic=sanitizeTopicLocal;} }
+          const topic=await extractTopicPhrase({ai,transcript,models,sanitizeTopic});
+          if(!topic) throw new ApiError(422,'no_speech','No intelligible speech detected');
+          const scenario=getScenario(db,row.scenario_id);
+          const startLarp=scenario?.script?.start_larp||'Alright, start LARPing about {topic}. Convince me.';
+          const bouncer_line=startLarp.split('{topic}').join(topic).replace(/\s+/g,' ').trim().slice(0,240);
+          transaction(db,()=>{
+            db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId,'topic',transcript);
+            db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=?").run(topic,nowIso(),sessionId);
+          });
+          return sendJson(res,200,{topic,bouncer_line});
+        } finally {
+          const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+          if(filePath) try{await removeFile(filePath);}catch{}
+          if(extractedPath&&extractedPath!==filePath) try{await removeFile(extractedPath);}catch{}
+        }
+      }
+      if(rest.length===3 && rest[2]==='submit' && method==='POST'){
+        const sessionId=rest[1];
+        const row=requireSession(sessionId);
+        if(row.status==='created'||!row.topic){ await drainRaw(req); throw new ApiError(409,'topic_required','Topic is required before submitting'); }
+        if(['processing','done','error'].includes(row.status)){ await drainRaw(req); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        const saveBody=await resolver.resolve('saveBody');
+        let saved;
+        try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
+        catch(e){ if(e?.status&&e?.code) throw e; if(e instanceof ApiError) throw e; throw bad([{field:'(body)',message:e?.message||'invalid clip'}]); }
+        const filePath=saved.filePath||saved.path;
+        if(!aiConfigured()){
+          const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+          if(filePath) try{await removeFile(filePath);}catch{}
+          throw aiUnavailable();
+        }
+        db.prepare("UPDATE sessions SET status='processing', larp_clip_path=?, updated_at=? WHERE id=?").run(filePath,nowIso(),sessionId);
+        queue.enqueue(sessionId);
+        return sendJson(res,202,{status:'processing'});
+      }
+      throw notFound();
+    }
+    // admin routes
+    if(['settings','scenarios','reports'].includes(rest[0])){
+      setCors(req,res,false);
+      if(!isAuthorized(req,adminToken)){ await discardBody(req).catch(()=>{}); throw unauthorized(); }
+      if(rest[0]==='settings'&&rest.length===1){
+        if(method==='GET') return sendJson(res,200,{access_threshold:getThreshold(db)});
+        if(method==='PUT'){
+          const body=await readJsonOptional(req,{required:true});
+          const errors=[];
+          for(const k of Object.keys(body)) if(k!=='access_threshold') errors.push({field:k,message:'unknown field'});
+          if(!('access_threshold' in body)) errors.push({field:'access_threshold',message:'is required'});
+          else if(!Number.isInteger(body.access_threshold)||body.access_threshold<1||body.access_threshold>99) errors.push({field:'access_threshold',message:'must be an integer 1-99'});
+          if(errors.length) throw bad(errors);
+          setThreshold(db,body.access_threshold);
+          return sendJson(res,200,{access_threshold:body.access_threshold});
+        }
+      }
+      if(rest[0]==='scenarios'){
+        if(rest.length===1&&method==='GET'){
+          const rows=db.prepare('SELECT * FROM scenarios ORDER BY created_at ASC, rowid ASC').all();
+          return sendJson(res,200,rows.map(rowToScenario));
+        }
+        if(rest.length===1&&method==='POST'){
+          const body=await readJsonOptional(req,{required:true});
+          const {errors,value}=validateScenarioObject(body,{partial:false});
+          if(errors.length) throw bad(errors);
+          const id=slugify(value.name);
+          if(!id) throw bad([{field:'name',message:'must contain at least one letter or digit'}]);
+          if(getScenario(db,id)) throw new ApiError(409,'conflict',`Scenario '${id}' already exists`);
+          const ts=nowIso();
+          db.prepare(`INSERT INTO scenarios(id,name,mission,character_json,script_json,templates_json,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`)
+            .run(id,value.name,value.mission,value.character_card?JSON.stringify(value.character_card):null,JSON.stringify(value.script),JSON.stringify(value.templates),value.enabled?1:0,ts,ts);
+          return sendJson(res,201,getScenario(db,id));
+        }
+        if(rest.length===2&&method==='PUT'){
+          const existing=getScenario(db,rest[1]); if(!existing) throw notFound('Scenario not found');
+          const body=await readJsonOptional(req,{required:true});
+          const {errors,value}=validateScenarioObject(body,{partial:true,existing});
+          if(errors.length) throw bad(errors);
+          const next={...existing};
+          if('name' in value) next.name=value.name;
+          if('mission' in value) next.mission=value.mission;
+          if('character_card' in value) next.character_card=value.character_card;
+          if('enabled' in value) next.enabled=value.enabled;
+          if(value.script) next.script={...existing.script,...value.script};
+          if(value.templates) next.templates=value.templates;
+          // full validation of next
+          const full=validateScenarioObject(next,{partial:false});
+          // next has id field -> unknown; remove id check by stripping
+          const fullErrors=full.errors.filter(e=>e.field!=='id');
+          if(fullErrors.length) throw bad(fullErrors);
+          db.prepare(`UPDATE scenarios SET name=?,mission=?,character_json=?,script_json=?,templates_json=?,enabled=?,updated_at=? WHERE id=?`)
+            .run(next.name,next.mission,next.character_card?JSON.stringify(next.character_card):null,JSON.stringify(next.script),JSON.stringify(next.templates),next.enabled?1:0,nowIso(),existing.id);
+          return sendJson(res,200,getScenario(db,existing.id));
+        }
+        if(rest.length===2&&method==='GET'){
+          const s=getScenario(db,rest[1]); if(!s) throw notFound('Scenario not found'); return sendJson(res,200,s);
+        }
+      }
+      if(rest[0]==='reports'){
+        if(rest.length===1&&method==='GET'){
+          const url=urlObj||new URL(req.url,'http://localhost');
+          let limit=50;
+          if(url.searchParams.has('limit')){
+            const raw=url.searchParams.get('limit');
+            if(!/^\d+$/.test(raw)) throw bad([{field:'limit',message:'must be an integer 1-200'}]);
+            limit=Number(raw); if(limit<1||limit>200) throw bad([{field:'limit',message:'must be 1-200'}]);
+          }
+          let before=null;
+          if(url.searchParams.has('before')){ before=url.searchParams.get('before'); if(Number.isNaN(Date.parse(before))) throw bad([{field:'before',message:'must be an ISO date'}]); }
+          let rows;
+          if(before) rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports WHERE created_at < ? ORDER BY created_at DESC, session_id DESC LIMIT ?').all(before,limit);
+          else rows=db.prepare('SELECT session_id,created_at,topic,scenario_id,access,bluff_score,verdict,confidence,rubric_version FROM reports ORDER BY created_at DESC, session_id DESC LIMIT ?').all(limit);
+          return sendJson(res,200,rows);
+        }
+        if(rest.length===2&&method==='GET'){
+          const rep=db.prepare('SELECT report_json FROM reports WHERE session_id=?').get(rest[1]);
+          if(!rep) throw notFound('Report not found');
+          return sendJson(res,200,JSON.parse(rep.report_json));
+        }
+        if(rest.length===2&&method==='DELETE'){
+          const info=db.prepare('DELETE FROM reports WHERE session_id=?').run(rest[1]);
+          // node:sqlite returns changes
+          if(info?.changes===0) throw notFound('Report not found');
+          res.writeHead(204); res.end(); return true;
+        }
+      }
+      await drainRaw(req).catch(()=>{}); throw notFound();
+    }
+    return false;
+  }
+  return {handle, close, sweepNow, queue, limiter};
+}
+export { validateScenarioObject };

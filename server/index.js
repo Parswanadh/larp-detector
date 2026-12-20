@@ -1,4 +1,4 @@
-// Rules API + static admin server. Zero dependencies (node:http, node:sqlite).
+// Rules API + game API + static admin/play server. Zero deps.
 import http from 'node:http';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -6,41 +6,48 @@ import { assertValidAdminToken } from './auth.js';
 import { DEFAULT_DB_PATH, openDatabase } from './db.js';
 import { createApiHandler } from './rules/routes.js';
 import { notFound, sendError, sendJson } from './rules/http.js';
-import { DEFAULT_ADMIN_DIR, serveAdmin } from './static.js';
+import { DEFAULT_ADMIN_DIR, DEFAULT_PLAY_DIR, serveAdmin, servePlay } from './static.js';
+import { initGameDb } from './game/db.js';
+import { createGameHandler } from './game/routes.js';
 
 const HOST = '127.0.0.1';
 
 /**
- * Build and start the server.
- * @param {{adminToken: string, dbPath?: string, port?: number, adminDir?: string}} opts
- * @returns {Promise<{server: http.Server, db: import('node:sqlite').DatabaseSync, port: number, url: string, close: () => Promise<void>}>}
+ * @param {{adminToken:string, dbPath?:string, port?:number, adminDir?:string, playDir?:string, ai?:object|null, mediaDir?:string, deps?:object, maxClipBytes?:number, jobConcurrency?:number, corsOrigins?:string, rateLimit?:object, sweepIntervalMs?:number, sessionTtlMs?:number, reportRetentionDays?:number, seedPath?:string}} opts
  */
-export async function createServer({ adminToken, dbPath = DEFAULT_DB_PATH, port = 8787, adminDir = DEFAULT_ADMIN_DIR } = {}) {
+export async function createServer(opts = {}) {
+  const { adminToken, dbPath = DEFAULT_DB_PATH, port = 8787, adminDir = DEFAULT_ADMIN_DIR, playDir = DEFAULT_PLAY_DIR, ai = null, mediaDir, deps } = opts;
   assertValidAdminToken(adminToken);
   const db = openDatabase(dbPath);
+  try { initGameDb(db, { seedPath: opts.seedPath }); } catch (e) { try{db.close();}catch{} throw e; }
   const api = createApiHandler({ db, adminToken });
+  const game = createGameHandler({ db, adminToken, ai, deps, mediaDir, rulesService: api.service,
+    maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: opts.corsOrigins,
+    rateLimit: opts.rateLimit, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
+    reportRetentionDays: opts.reportRetentionDays, models: opts.models });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     try {
-      let pathname;
-      try {
-        pathname = new URL(req.url, 'http://localhost').pathname;
-      } catch {
-        throw notFound();
-      }
+      let urlObj;
+      try { urlObj = new URL(req.url, 'http://localhost'); } catch { throw notFound(); }
+      const pathname = urlObj.pathname;
       if (pathname === '/api' || pathname.startsWith('/api/')) {
         res.setHeader('Cache-Control', 'no-store');
+        const handled = await game.handle(req, res, pathname, urlObj);
+        if (handled || res.writableEnded || res.headersSent) return;
         return await api.handle(req, res, pathname);
       }
       if (serveAdmin(req, res, pathname, adminDir)) return;
+      if (servePlay(req, res, pathname, playDir)) return;
       res.setHeader('Cache-Control', 'no-store');
       throw notFound();
     } catch (err) {
       if (!(err && err.code && err.status)) console.error('[server] unexpected error:', err);
       if (res.headersSent) return res.destroy();
+      // preserve Retry-After / CORS already set via setHeader (sendError writeHead merges prior headers)
       sendError(res, err);
     }
   });
@@ -52,47 +59,45 @@ export async function createServer({ adminToken, dbPath = DEFAULT_DB_PATH, port 
     server.listen(port, HOST, resolve);
   });
   const actualPort = server.address().port;
-
+  let closed=false;
   return {
-    server,
-    db,
-    port: actualPort,
-    url: `http://${HOST}:${actualPort}`,
-    close: () =>
-      new Promise((resolve) => {
+    server, db, port: actualPort, url: `http://${HOST}:${actualPort}`, game,
+    sweepNow: () => game.sweepNow(),
+    close: async () => {
+      if (closed) return; closed=true;
+      try { await game.close(); } catch {}
+      await new Promise((resolve) => {
         server.closeAllConnections?.();
-        server.close(() => {
-          try {
-            db.close();
-          } catch {
-            /* already closed */
-          }
-          resolve();
-        });
-      }),
+        server.close(() => { try{db.close();}catch{} resolve(); });
+      });
+    },
   };
 }
 
 const isMain = (() => {
-  try {
-    return process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
-  } catch {
-    return false;
-  }
+  try { return process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; }
 })();
 
 if (isMain) {
   try {
     const port = Number(process.env.PORT ?? 8787);
-    if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      throw new Error(`Invalid PORT '${process.env.PORT}'`);
-    }
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid PORT '${process.env.PORT}'`);
+    let ai = null;
+    try {
+      const cfg = await import('./lib/config.js');
+      const keyMod = cfg.loadApiKey ? cfg.loadApiKey({ cwd: process.cwd() }) : (process.env.OPENAI_API_KEY || null);
+      if (keyMod) {
+        const lib = await import('./lib/ai.js');
+        if (lib.createAi) ai = lib.createAi({ apiKey: keyMod });
+      }
+    } catch { ai = null; }
     const app = await createServer({
       adminToken: process.env.ADMIN_TOKEN,
       dbPath: process.env.DB_PATH || DEFAULT_DB_PATH,
-      port,
+      port, ai,
+      mediaDir: process.env.MEDIA_DIR || undefined,
     });
-    console.log(`larp-detector rules API listening on ${app.url} (admin UI: ${app.url}/admin/)`);
+    console.log(`larp-detector API listening on ${app.url} (admin: ${app.url}/admin/ play: ${app.url}/play/)`);
     const shutdown = () => app.close().then(() => process.exit(0));
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
