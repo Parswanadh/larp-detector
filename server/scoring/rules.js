@@ -220,10 +220,21 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
   const totalTimeoutMs = Number(process.env.RULES_TOTAL_TIMEOUT_MS) > 0 ? Number(process.env.RULES_TOTAL_TIMEOUT_MS) : undefined;
   const maxOutEnv = Number(process.env.RULES_MAX_OUTPUT_TOKENS) > 0 ? Math.floor(Number(process.env.RULES_MAX_OUTPUT_TOKENS)) : 0;
 
+  // Tail hedge (env RULES_HEDGE_MS, default 6500; 0 disables): rules wall
+  // time is the SLOWEST shard, so a shard still running past ~p90×1.3 gets an
+  // identical duplicate call and the first valid result wins (the loser is
+  // aborted via its AbortSignal where the client honours it). The duplicate
+  // is the same prompt/model/effort, so score distribution is unchanged —
+  // only tail latency and (rarely) one extra shard's tokens are spent.
+  const hedgeEnv = Number(process.env.RULES_HEDGE_MS);
+  const hedgeMs = process.env.RULES_HEDGE_MS === undefined
+    ? 6500
+    : (Number.isFinite(hedgeEnv) && hedgeEnv > 0 ? Math.floor(hedgeEnv) : 0);
+
   // One shard = the original single-call logic restricted to a rule subset.
   // Shards run in parallel below, so wall time is the slowest shard, not the
   // sum. Static instructions stay first (provider prompt-cache prefix).
-  const scoreShard = async (shardRules) => {
+  const scoreShard = async (shardRules, makeSignal) => {
     const instructions = buildInstructions(shardRules);
     const maxOutput = maxOutEnv || (shardRules.length === scorable.length ? 3000 : 1500);
     let lastError = null;
@@ -242,6 +253,7 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
           max_output_tokens: maxOutput,
           ...(timeoutMs ? { timeoutMs } : {}),
           ...(totalTimeoutMs ? { totalTimeoutMs } : {}),
+          ...(makeSignal ? { signal: makeSignal() } : {}),
         });
         usage.input_tokens += isFiniteNumber(res?.usage?.input_tokens) ? res.usage.input_tokens : 0;
         usage.output_tokens += isFiniteNumber(res?.usage?.output_tokens) ? res.usage.output_tokens : 0;
@@ -276,10 +288,60 @@ export async function scoreRules({ ai, transcript = '', topic = '', rules = [], 
     };
   };
 
+  const scoreShardHedged = async (shardRules) => {
+    if (!(hedgeMs > 0)) return scoreShard(shardRules);
+    const runs = [];
+    const launch = () => {
+      const ctrls = new Set();
+      const run = {
+        p: scoreShard(shardRules, () => {
+          const c = new AbortController();
+          ctrls.add(c);
+          return c.signal;
+        }),
+        ctrls,
+      };
+      runs.push(run);
+      return run;
+    };
+    const first = launch();
+    let timer = null;
+    const raced = await Promise.race([
+      first.p.then((v) => ({ done: true, v })),
+      new Promise((r) => { timer = setTimeout(() => r({ done: false }), hedgeMs); timer.unref?.(); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (raced.done) return raced.v;
+    const dup = launch();
+    return new Promise((resolve) => {
+      let settled = false;
+      let errors = 0;
+      let firstErr = null;
+      const finish = (run, v) => {
+        if (settled) return;
+        if (v && !v.error) {
+          settled = true;
+          for (const r of runs) if (r !== run) for (const c of r.ctrls) c.abort();
+          resolve(v);
+          return;
+        }
+        if (run === first) firstErr = v;
+        errors += 1;
+        if (errors >= runs.length) {
+          settled = true;
+          resolve(firstErr || v || { rule_scores: shardRules.map((r) => notScored(r.id)), summary: '', error: 'scoring failed' });
+        }
+      };
+      //(scoreShard never throws today; the rejection arm is belt-and-braces.)
+      first.p.then((v) => finish(first, v), () => finish(first, null));
+      dup.p.then((v) => finish(dup, v), () => finish(dup, null));
+    });
+  };
+
   const shards = chunkRules(scorable, shardCountFor(scorable.length));
   const shardResults = shards.length === 1
-    ? [await scoreShard(shards[0])]
-    : await Promise.all(shards.map((s) => scoreShard(s)));
+    ? [await scoreShardHedged(shards[0])]
+    : await Promise.all(shards.map((s) => scoreShardHedged(s)));
 
   const failures = shardResults.filter((r) => r.error);
   if (failures.length === shardResults.length) {
