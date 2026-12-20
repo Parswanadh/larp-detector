@@ -57,11 +57,14 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `RULES_REASONING_EFFORT` | `low` | Rubric scoring call effort (`server/scoring/rules.js`). Raising it was measurably slower (judge 11–39 s → 9–12 s at `low`). |
 | `CLAIMS_EXTRACT_EFFORT` | `low` | Claim extraction effort (`server/claims/index.js`). `none` was tested and rejected (missed "100% accuracy" claims). |
 | `CORS_ORIGINS` | unset → `*` behaviour | Comma list of allowed frontend origins (`server/game/routes.js`). Set to the real frontend origin before sharing a tunnel URL. |
+| `STRICT_SECURITY` | unset | `1` enables additive hardening (SEC-12/SEC-13): refuses to start with `ADMIN_TOKEN` < 24 chars, and with `CORS_ORIGINS` unset logs a WARNING and defaults CORS to same-origin-only instead of `*`. `NODE_ENV=production` implies strict mode. Non-strict defaults are unchanged for contract/tests. |
 | `MAX_CLIP_BYTES` | `26214400` (25 MiB) | Per-clip upload cap (server + mock). |
 | `JOB_CONCURRENCY` | `4` | Parallel judging jobs (`server/game/pipeline.js`). Load-tested: 4 ≈ 2× the throughput of 2. |
 | `JOB_QUEUE_MAX` | `20` | Max queued+running judging jobs before submit answers `503 busy`. |
 | `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
 | `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit`/`speak` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
+| `GLOBAL_EXPENSIVE_RATE_LIMIT` | `10 × per-IP limit` | SV-08 global (IP-independent) sliding-window ceiling in `server/game/limits.js`: total accepted hits across all IPs per limiter window. Rotating `CF-Connecting-IP` values cannot exceed it. Set explicitly for production cost control. |
+| `SERVE_SOURCEMAPS` | unset | SV-09: `.map` files are always 404 unless `1`. Leave unset in production. |
 | `TTS_MODEL` / `TTS_VOICE` / `TTS_TIMEOUT_MS` | `gpt-4o-mini-tts` / `marin` / `6000` | Voice TTS for `POST …/speak` (server-held lines only). |
 | `TTS_PROVIDER` | unset → `auto` if a Sarvam key is configured, else `openai` | `openai` \| `sarvam` \| `auto`. `auto` = Sarvam first (within `SARVAM_FIRST_BYTE_BUDGET_MS`), then OpenAI, fallback only before the first audio byte; if all fail before first byte → `503 tts_unavailable` → browser voice. Explicit values always win; the default never requires Sarvam to be configured. |
 | `SARVAM_API_KEY_FILE` | unset | Path to a git-ignored Sarvam key file (e.g. `secrets/sarvam_api_key`, mode 600); key is read at call time, sent only in the `api-subscription-key` header, never logged. `SARVAM_API_KEY` env is also accepted (env wins). **Never commit the file or print the key.** |

@@ -2,7 +2,7 @@
 import http from 'node:http';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { assertValidAdminToken } from './auth.js';
+import { assertValidAdminToken, isStrictSecurity } from './auth.js';
 import { DEFAULT_DB_PATH, openDatabase } from './db.js';
 import { createApiHandler } from './rules/routes.js';
 import { notFound, sendError, sendJson } from './rules/http.js';
@@ -11,6 +11,40 @@ import { initGameDb } from './game/db.js';
 import { createGameHandler } from './game/routes.js';
 
 const HOST = '127.0.0.1';
+
+// CR-10: per-route request budgets. The old single 30s server.requestTimeout
+// cut synchronous /topic (ffmpeg+transcribe+model in-request, cold >30s)
+// while the handler kept committing. Now: upload/topic routes get an
+// upload budget, streaming speak gets a stream budget (reset on every
+// response write, so a progressing stream is never cut), everything else
+// keeps the tight default. headersTimeout (slowloris) stays at 15s and
+// keepAliveTimeout stays low regardless.
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
+export const DEFAULT_STREAM_TIMEOUT_MS = 180_000;
+export function routeTimeoutMs(pathname, opts = {}) {
+  const p = String(pathname || '');
+  if (/(?:^|\/)speak$/.test(p)) return opts.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
+  if (/\/(?:topic|submit)$/.test(p)) return opts.uploadRequestTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
+  return opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+// SEC-12 (additive hardening): sentinel passed to the game handler when
+// CORS_ORIGINS is unset in strict mode. Non-strict behaviour is unchanged
+// (routes default '*', contract-pinned). routes.js should treat this value
+// as "same-origin only" (omit ACAO for foreign Origins) — see status Request.
+export const SAME_ORIGIN_ONLY_CORS = '__same_origin_only__';
+export function resolveCorsOrigins(opts = {}) {
+  const env = opts.env ?? process.env;
+  const strict = typeof opts.strictSecurity === 'boolean' ? opts.strictSecurity : isStrictSecurity(env);
+  if (opts.corsOrigins !== undefined) return { corsOrigins: opts.corsOrigins, strict, strictFallback: false };
+  if (env.CORS_ORIGINS) return { corsOrigins: env.CORS_ORIGINS, strict, strictFallback: false };
+  if (strict) {
+    (opts.warn ?? console.warn)('[security] WARNING: CORS_ORIGINS is unset with STRICT_SECURITY=1/NODE_ENV=production — defaulting to same-origin-only instead of * (SEC-12). Set CORS_ORIGINS to your frontend origin(s).');
+    return { corsOrigins: SAME_ORIGIN_ONLY_CORS, strict, strictFallback: true };
+  }
+  return { corsOrigins: undefined, strict, strictFallback: false };
+}
 
 /**
  * @param {{adminToken:string, dbPath?:string, port?:number, adminDir?:string, playDir?:string, ai?:object|null, mediaDir?:string, deps?:object, maxClipBytes?:number, jobConcurrency?:number, corsOrigins?:string, rateLimit?:object, sweepIntervalMs?:number, sessionTtlMs?:number, reportRetentionDays?:number, seedPath?:string}} opts
@@ -22,11 +56,12 @@ export async function createServer(opts = {}) {
   const frontendDir = 'frontendDir' in opts ? (opts.frontendDir || null) : (process.env.FRONTEND_DIR || null);
   const frontendConnectSrcExtra = opts.frontendConnectSrcExtra ?? process.env.FRONTEND_CONNECT_SRC_EXTRA ?? '';
   assertValidAdminToken(adminToken);
+  const cors = resolveCorsOrigins({ corsOrigins: opts.corsOrigins, strictSecurity: opts.strictSecurity });
   const db = openDatabase(dbPath);
   try { initGameDb(db, { seedPath: opts.seedPath }); } catch (e) { try{db.close();}catch{} throw e; }
   const api = createApiHandler({ db, adminToken });
   const game = createGameHandler({ db, adminToken, ai, deps, mediaDir, rulesService: api.service,
-    maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: opts.corsOrigins,
+    maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: cors.corsOrigins,
     rateLimit: opts.rateLimit, expensiveRateLimit: opts.expensiveRateLimit, expensiveLimit: opts.expensiveLimit,
     resultRateLimit: opts.resultRateLimit, pollRateLimit: opts.pollRateLimit,
     stepTimeoutMs: opts.stepTimeoutMs, jobTimeoutMs: opts.jobTimeoutMs,
@@ -42,10 +77,20 @@ export async function createServer(opts = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
+    let _routeTimer = null;
     try {
       let urlObj;
       try { urlObj = new URL(req.url, 'http://localhost'); } catch { throw notFound(); }
       const pathname = urlObj.pathname;
+      { // CR-10 per-route budget (reset on each response write so streaming speak progresses)
+        const _budget = routeTimeoutMs(pathname, opts);
+        if (Number.isFinite(_budget) && _budget > 0) {
+          const _arm = () => { if (_routeTimer) clearTimeout(_routeTimer); _routeTimer = setTimeout(() => { try { req.socket?.destroy(); } catch {} }, _budget); _routeTimer.unref?.(); };
+          _arm();
+          const _origWrite = res.write.bind(res);
+          res.write = (...args) => { _arm(); return _origWrite(...args); };
+        }
+      }
       if (pathname === '/api' || pathname.startsWith('/api/')) {
         res.setHeader('Cache-Control', 'no-store');
         const handled = await game.handle(req, res, pathname, urlObj);
@@ -62,10 +107,17 @@ export async function createServer(opts = {}) {
       if (res.headersSent) return res.destroy();
       // preserve Retry-After / CORS already set via setHeader (sendError writeHead merges prior headers)
       sendError(res, err);
+    } finally {
+      if (_routeTimer) clearTimeout(_routeTimer);
     }
   });
-  server.requestTimeout = 30_000;
-  server.headersTimeout = 15_000;
+  // CR-10: global requestTimeout is only the backstop (max route budget);
+  // the per-route timer above enforces the tighter budgets. headersTimeout
+  // (slowloris) and keepAliveTimeout stay low.
+  const _backstop = Math.max(routeTimeoutMs('/api/sessions/x/speak', opts), routeTimeoutMs('/api/sessions/x/topic', opts), routeTimeoutMs('/api/health', opts));
+  server.requestTimeout = _backstop;
+  server.headersTimeout = Math.min(15_000, _backstop);
+  server.keepAliveTimeout = 5_000;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
