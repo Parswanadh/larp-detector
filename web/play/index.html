@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bluff Your Way In — play test harness</title>
+  <link rel="stylesheet" href="play.css">
+</head>
+<body>
+  <main class="wrap">
+    <h1>Bluff Your Way In</h1>
+    <p class="sub">Minimal browser test harness (real camera/mic). All server text is shown as plain text.</p>
+
+    <section aria-labelledby="scenario-heading">
+      <h2 id="scenario-heading">Scenario</h2>
+      <p><strong id="scenarioName">Loading…</strong></p>
+      <p id="mission"></p>
+      <p id="scriptIntro" class="bouncer"></p>
+      <p id="askTopic" class="bouncer"></p>
+    </section>
+
+    <section aria-labelledby="controls-heading">
+      <h2 id="controls-heading">Controls</h2>
+      <div class="row">
+        <button type="button" id="btnStart" disabled>Start encounter (camera + mic)</button>
+        <button type="button" id="btnTopic" disabled>Record topic answer</button>
+        <button type="button" id="btnLarp" disabled>Record LARP</button>
+        <button type="button" id="btnFinish" disabled>Finish</button>
+        <button type="button" id="btnDiscard" disabled>Discard session</button>
+      </div>
+      <p id="timer" aria-label="Recording timer"></p>
+      <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
+    </section>
+
+    <section aria-labelledby="bouncer-heading">
+      <h2 id="bouncer-heading">Bouncer</h2>
+      <p id="bouncerLine" class="bouncer"></p>
+      <p id="topicReturned"></p>
+    </section>
+
+    <section aria-labelledby="result-heading">
+      <h2 id="result-heading">Result</h2>
+      <p id="status" role="status" aria-live="polite"></p>
+      <p id="judging"></p>
+      <p><strong id="access"></strong></p>
+      <p id="reviewLine"></p>
+      <ul id="highlights"></ul>
+    </section>
+  </main>
+  <script type="module" src="play.js"></script>
+</body>
+</html>
