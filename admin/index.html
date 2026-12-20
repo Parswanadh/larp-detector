@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Rubric admin · larp-detector</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <h1>Rubric admin</h1>
+    <p class="topbar-sub">larp-detector scoring rules</p>
+    <button type="button" id="signout" class="btn" hidden>Sign out</button>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <!-- Token gate -->
+    <section id="login" class="card login" aria-labelledby="login-h" hidden>
+      <h2 id="login-h">Enter admin token</h2>
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="token-input">Admin token</label>
+          <input id="token-input" name="token" type="password" autocomplete="current-password" required aria-describedby="login-error">
+        </div>
+        <p id="login-error" class="error-text" role="alert" hidden></p>
+        <button type="submit" class="btn primary" id="login-submit">Continue</button>
+      </form>
+    </section>
+
+    <!-- Loading / connection error -->
+    <p id="boot-status" class="muted" role="status">Loading…</p>
+
+    <!-- Dashboard -->
+    <section id="dashboard" hidden>
+      <dl class="summary" aria-label="Rubric summary">
+        <div><dt>Rubric version</dt><dd id="s-version">–</dd></div>
+        <div><dt>Enabled rules</dt><dd id="s-count">–</dd></div>
+        <div><dt>Total enabled weight</dt><dd id="s-weight">–</dd></div>
+      </dl>
+
+      <p id="no-enabled" class="banner warn" role="status" hidden>
+        <strong>No rules are enabled.</strong> The scorer has nothing to evaluate until at least one rule is switched on.
+      </p>
+
+      <div class="toolbar">
+        <button type="button" id="add-rule" class="btn primary">Add custom rule</button>
+        <button type="button" id="refresh" class="btn">Refresh</button>
+        <button type="button" id="toggle-history" class="btn" aria-expanded="false" aria-controls="history">Rubric history</button>
+      </div>
+
+      <div class="table-wrap">
+        <table id="rules-table">
+          <caption class="sr-only">Scoring rules. Weight share is each enabled rule's weight as a percentage of the total enabled weight.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Enabled</th>
+              <th scope="col">Rule</th>
+              <th scope="col">Category</th>
+              <th scope="col">Signal</th>
+              <th scope="col">Weight</th>
+              <th scope="col">Weight share</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="rules-body"></tbody>
+        </table>
+      </div>
+
+      <section id="history" class="card" aria-labelledby="history-h" hidden>
+        <h2 id="history-h">Rubric history</h2>
+        <p class="muted small">Every change creates a new version. Select a version to see its rules (read-only).</p>
+        <div class="history-grid">
+          <ol id="history-list" class="history-list" aria-label="Rubric versions, newest first"></ol>
+          <div id="history-detail" class="history-detail" aria-live="polite">
+            <p class="muted">Select a version.</p>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <div id="toasts" class="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+
+  <!-- Add / edit rule -->
+  <dialog id="rule-dialog" aria-labelledby="rule-dialog-title">
+    <form id="rule-form" novalidate>
+      <h2 id="rule-dialog-title">Rule</h2>
+      <p id="rule-id-line" class="muted small"></p>
+
+      <div class="field">
+        <label for="f-name">Name</label>
+        <input id="f-name" name="name" type="text" maxlength="200" autocomplete="off" required aria-describedby="e-name">
+        <p class="error-text" id="e-name" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="f-description">Description <span class="muted">(optional)</span></label>
+        <input id="f-description" name="description" type="text" autocomplete="off" aria-describedby="c-description e-description">
+        <p class="hint"><span id="c-description"></span></p>
+        <p class="error-text" id="e-description" hidden></p>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label for="f-category">Category</label>
+          <select id="f-category" name="category" aria-describedby="e-category">
+            <option value="content">content</option>
+            <option value="delivery">delivery</option>
+            <option value="video">video</option>
+          </select>
+          <p class="error-text" id="e-category" hidden></p>
+        </div>
+        <div class="field">
+          <label for="f-signal">Signal</label>
+          <select id="f-signal" name="signal" aria-describedby="e-signal">
+            <option value="transcript">transcript</option>
+            <option value="audio">audio</option>
+            <option value="video">video</option>
+          </select>
+          <p class="error-text" id="e-signal" hidden></p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="f-weight">Weight <span class="muted">(1–100)</span></label>
+        <div class="weight-row">
+          <input id="f-weight-range" type="range" min="1" max="100" step="1" aria-label="Weight slider">
+          <input id="f-weight" name="weight" type="number" min="1" max="100" step="1" inputmode="numeric" aria-describedby="e-weight">
+        </div>
+        <p class="error-text" id="e-weight" hidden></p>
+      </div>
+
+      <div class="field inline">
+        <input id="f-enabled" name="enabled" type="checkbox" role="switch">
+        <label for="f-enabled">Enabled</label>
+      </div>
+
+      <div class="field">
+        <label for="f-prompt">Scoring prompt</label>
+        <textarea id="f-prompt" name="prompt" rows="7" aria-describedby="h-prompt c-prompt e-prompt"></textarea>
+        <p class="hint" id="h-prompt">Tell the scorer what to look for. Scores run from <strong>0 = no bluff evidence</strong> to <strong>1 = strong bluff evidence</strong>; say what 0, 0.5 and 1 look like.</p>
+        <p class="hint"><span id="c-prompt"></span></p>
+        <p class="error-text" id="e-prompt" hidden></p>
+      </div>
+
+      <p class="error-text" id="rule-form-error" role="alert" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="rule-reset" hidden>Reset to default</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="rule-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="rule-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
+    <form method="dialog" id="confirm-form">
+      <h2 id="confirm-title">Confirm</h2>
+      <p id="confirm-msg"></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="submit" value="cancel" class="btn" id="confirm-cancel">Cancel</button>
+        <button type="submit" value="ok" class="btn primary" id="confirm-ok">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
