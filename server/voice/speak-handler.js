@@ -162,3 +162,73 @@ export function createSpeakHandler({ tts, getText } = {}) {
     return streamSpeak(req, res, tts, text);
   };
 }
+
+/** Wrap 16-bit little-endian mono/stereo PCM in a minimal WAV container (browsers' <audio> can play it). */
+export function pcm16ToWav(pcm, sampleRate = 24000, channels = 1) {
+  const data = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm);
+  const len = data.length - (data.length % (2 * channels));
+  const sr = Math.round(Number(sampleRate) > 0 ? Number(sampleRate) : 24000);
+  const ch = Number(channels) > 0 ? Math.round(Number(channels)) : 1;
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + len, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(ch, 22); h.writeUInt32LE(sr, 24);
+  h.writeUInt32LE(sr * ch * 2, 28); h.writeUInt16LE(ch * 2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(len, 40);
+  return Buffer.concat([h, data.subarray(0, len)]);
+}
+
+/**
+ * Non-streaming variant for clients that cannot play raw PCM (a browser <audio> element needs a
+ * container): synthesise through the same streaming provider (so the pre-warmed cache still makes
+ * greetings instant), collect the chunks and answer ONE complete, playable response (WAV for PCM).
+ * Resolves true if a response was handled (audio or a 503 JSON before any byte).
+ */
+export async function bufferedSpeak(req, res, tts, text, { kind, timeoutMs = 20000 } = {}) {
+  const kindLabel = KINDS.has(kind) ? kind : null;
+  if (!tts || typeof tts.synthesizeStream !== 'function') throw new TypeError('bufferedSpeak requires tts.synthesizeStream');
+  const started = Date.now();
+  const controller = new AbortController();
+  const onClose = () => { try { controller.abort(); } catch { /* ignore */ } };
+  req?.on?.('close', onClose); res.on?.('close', onClose);
+  const timer = setTimeout(onClose, timeoutMs); timer.unref?.();
+  let meta = null; const chunks = []; let firstByteMs = null;
+  const unavailable = () => {
+    if (res.headersSent || res.writableEnded) return true;
+    const body = JSON.stringify({ error: 'tts_unavailable', message: 'Speech unavailable — use the text line' });
+    try { res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': String(Buffer.byteLength(body)) }); res.end(body); } catch { /* client gone */ }
+    return true;
+  };
+  try {
+    const gen = tts.synthesizeStream(String(text || ''), { signal: controller.signal, onMeta: (m) => { meta = m; } });
+    for (;;) {
+      const step = await gen.next();
+      if (step.done) break;
+      const c = step.value instanceof Uint8Array ? Buffer.from(step.value) : Buffer.from(step.value || []);
+      if (c.length) { if (firstByteMs === null) firstByteMs = Date.now() - started; chunks.push(c); }
+      if (controller.signal.aborted) break;
+    }
+  } catch { /* fall through to unavailable */ }
+  finally { clearTimeout(timer); req?.off?.('close', onClose); res.off?.('close', onClose); }
+  if (controller.signal.aborted || !chunks.length) return unavailable();
+  const m = meta || (typeof tts.getStreamMeta === 'function' ? tts.getStreamMeta() : {}) || {};
+  const raw = Buffer.concat(chunks);
+  const isPcm = safe(m.codec, 'pcm') === 'pcm';
+  const body = isPcm ? pcm16ToWav(raw, m.sampleRate, m.channels) : raw;
+  const total = Date.now() - started;
+  record('tts_first_byte_ms', total);
+  if (kindLabel) { record(`tts_ttfb_${kindLabel}_ms`, total); record(`tts_total_${kindLabel}_ms`, total); }
+  record('tts_total_ms', total);
+  try {
+    res.writeHead(200, {
+      'Content-Type': isPcm ? 'audio/wav' : (String(m.contentType || '').startsWith('audio/') ? m.contentType : 'audio/mpeg'),
+      'Content-Length': String(body.length),
+      'Cache-Control': 'no-store',
+      'X-TTS-Provider': safe(m.provider, 'openai') === 'sarvam' ? 'sarvam' : 'openai',
+      'X-Audio-Codec': isPcm ? 'wav' : safe(m.codec, 'mp3'),
+      'Server-Timing': `tts-ttfb;dur=${total}`,
+      'Access-Control-Expose-Headers': 'Server-Timing, X-TTS-Provider, X-Audio-Codec',
+    });
+    res.end(body);
+  } catch { /* client gone */ }
+  return true;
+}

@@ -11,7 +11,7 @@ import { extractTopicAndReply, fallbackGreeting, generateGreeting, generateRevie
 import { createGreetingPool } from '../voice/greeting-pool.js';
 import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
 import { createTts } from '../voice/tts.js';
-import { streamSpeak } from '../voice/speak-handler.js';
+import { bufferedSpeak, streamSpeak } from '../voice/speak-handler.js';
 import { record as recordLatency, latencySnapshot, recordFactcheck } from '../voice/metrics.js';
 import { createFactcheckTracker, runFactcheck, FACTCHECK_DEFAULT_TIMEOUT_MS } from '../voice/factcheck.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
@@ -1029,6 +1029,9 @@ export function createGameHandler(opts={}) {
         if(!text) throw notFound('No such line for this session');
         const tts = resolveTts();
         if (tts && typeof tts.synthesizeStream === 'function') {
+          // Browsers' <audio> cannot play raw PCM (the fork's player fell back to the robotic browser voice).
+          // `Accept: audio/wav` (or audio/mpeg) ⇒ ONE complete playable response; default stays the raw PCM stream.
+          if (/audio\/(wav|x-wav|wave|mpeg|mp3)/i.test(String(req.headers.accept||''))) { await bufferedSpeak(req, res, tts, text, { kind: body.kind }); return true; }
           await streamSpeak(req, res, tts, text, { kind: body.kind });
           return true;
         }
