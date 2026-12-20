@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Detect bluffing (LARPing) from live speech: live bluff meter + reasoned report",
+  "description": "Bluff Your Way In backend: scripted bouncer game that judges LARPing from speech (transcribe, verify claims, score a rubric)",
   "engines": {
     "node": ">=24"
   },
@@ -12,6 +12,12 @@
     "dev:mock": "node admin/dev-mock.mjs",
     "mock:game": "node mock/game-mock.mjs",
     "e2e": "node --env-file-if-exists=.env scripts/e2e.mjs",
-    "test": "node --test \"test/**/*.test.js\" \"server/**/*.test.js\" \"admin/*.test.mjs\" \"mock/**/*.test.mjs\" \"scripts/**/*.test.mjs\""
+    "test": "node --test \"test/**/*.test.js\" \"server/**/*.test.js\" \"admin/*.test.mjs\" \"mock/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"ops/*.test.mjs\"",
+    "ops:check": "node ops/check-env.mjs",
+    "ops:check:mock": "node ops/check-env.mjs --allow-missing-openai",
+    "ops:start": "bash ops/start.sh",
+    "ops:stop": "bash ops/stop.sh",
+    "ops:tunnel": "bash ops/tunnel-quick.sh",
+    "ops:loadtest": "node ops/loadtest.mjs"
   }
 }

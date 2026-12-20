@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
-export const DEFAULT_BASE = 'http://127.0.0.1:8787';
+export const DEFAULT_BASE = 'http://127.0.0.1:8794';
 
 /** Parse CLI args. Throws on unknown/invalid input with a helpful message. */
 export function parseArgs(argv = []) {
@@ -242,7 +242,7 @@ if (isMain) {
         `Target: ${opts.base}`,
         'Every session sends clips to a REAL backend and spends real OpenAI API money',
         '(transcription + judge calls). Re-run with --yes-spend-money if you mean it.',
-        'For the mock instead:  npm run mock:game   then   node ops/loadtest.mjs --base http://127.0.0.1:8787',
+        'For the mock instead:  npm run mock:game   then   node ops/loadtest.mjs --base http://127.0.0.1:8794',
       ].join('\n'));
       process.exit(2);
     }
