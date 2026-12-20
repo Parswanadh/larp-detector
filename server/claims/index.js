@@ -10,11 +10,11 @@ import { clamp01, computeFactual, buildHighlights } from './score.js';
 export { findAbsolutes } from './absolutes.js';
 export { pLimit, mapWithConcurrency } from './concurrency.js';
 export { DEFAULT_MODELS } from './prompts.js';
-export { computeFactual, buildHighlights } from './score.js';
+export { computeFactual, buildHighlights, highlightRank, HIGHLIGHT_MIN_CONFIDENCE } from './score.js';
 
 const VERDICTS = new Set(['supported', 'contradicted', 'implausible', 'unverifiable']);
 const TYPES = new Set(['world_fact', 'metric', 'scenario_fact']);
-const PERCENT_ABSOLUTE = /\b100\s*%|\bhundred\s+percent\b|\bperfect(?:ly)?\s+(?:accuracy|score|reliab\w*)\b/i;
+const PERCENT_ABSOLUTE = /\b100\s*(?:%|percent\b)|\bhundred\s+percent\b|\bperfect(?:ly)?\s+(?:accuracy|score|reliab\w*)\b/i;
 
 function absoluteRationaleNote(absolutes, quote, text) {
   const hay = `${quote} ${text}`;
@@ -49,14 +49,36 @@ function applyAbsoluteDefault(result, absolutes, quote, text) {
   };
 }
 
+function truncateWords(s, maxWords) {
+  const words = String(s ?? '').trim().split(/\s+/).filter(Boolean);
+  return words.length > maxWords ? words.slice(0, maxWords).join(' ') : words.join(' ');
+}
+
 function normaliseVerdict(json) {
   if (!json || typeof json !== 'object' || !VERDICTS.has(json.verdict)) return null;
   return {
     verdict: json.verdict,
     confidence: clamp01(json.confidence),
-    correction: typeof json.correction === 'string' ? json.correction : '',
-    rationale: typeof json.rationale === 'string' ? json.rationale : '',
+    correction: truncateWords(typeof json.correction === 'string' ? json.correction : '', 15),
+    rationale: truncateWords(typeof json.rationale === 'string' ? json.rationale : '', 20),
   };
+}
+
+/**
+ * Precision guard (cheap): a contradicted/implausible verdict without an
+ * explicit correction is a guess — downgrade it to unverifiable (which never
+ * counts and never highlights). Absolute claims are exempt in effect:
+ * applyAbsoluteDefault runs afterwards and re-promotes real absolutes.
+ */
+function downgradeIfNoCorrection(v) {
+  if ((v.verdict === 'contradicted' || v.verdict === 'implausible') && !String(v.correction ?? '').trim()) {
+    return {
+      ...v,
+      verdict: 'unverifiable',
+      rationale: appendNote(v.rationale, 'No correction provided, so this cannot be counted against the claim.'),
+    };
+  }
+  return v;
 }
 
 /**
@@ -113,7 +135,8 @@ export async function verifyClaims({
       instructions: extractionInstructions({ scenarioCard: card }),
       input: extractionInput({ transcript, topic, scenarioCard: card }),
       schema: { name: EXTRACT_SCHEMA_NAME, schema: EXTRACT_SCHEMA },
-      reasoning_effort: process.env.CLAIMS_EXTRACT_EFFORT || 'low',
+      // Keep 'low': 'none' made extraction miss headline claims (e.g. "100% accuracy").
+      reasoning_effort: 'low',
       max_output_tokens: 1200,
     });
     const json = res?.json;
@@ -173,7 +196,7 @@ export async function verifyClaims({
     });
     const v = normaliseVerdict(res?.json);
     if (!v) throw new Error('bad verification shape');
-    return applyAbsoluteDefault(v, parts.absolutes, parts.claim.quote, parts.claim.text);
+    return applyAbsoluteDefault(downgradeIfNoCorrection(v), parts.absolutes, parts.claim.quote, parts.claim.text);
   };
 
   const verifyStart = Date.now();
@@ -199,9 +222,16 @@ export async function verifyClaims({
 
   // --- 4. Escalate low-confidence bad verdicts to the strong model --------
   const escalateStart = Date.now();
+  // Escalation: non-absolute bad verdicts below 0.9 get a strong-model second
+  // opinion (precision); absolutes keep the stricter 0.8 bar because the
+  // absolute default already forces implausible unless clearly supported.
   const toEscalate = checks
     .map((c, i) => ({ c, i }))
-    .filter(({ c }) => (c.verdict === 'contradicted' || c.verdict === 'implausible') && c.confidence < 0.8);
+    .filter(({ c, i }) => {
+      if (c.verdict !== 'contradicted' && c.verdict !== 'implausible') return false;
+      const threshold = partsList[i].absolutes.length > 0 ? 0.8 : 0.9;
+      return c.confidence < threshold;
+    });
   if (toEscalate.length > 0) {
     await Promise.all(toEscalate.map(({ i }) => limit(async () => {
       const parts = partsList[i];

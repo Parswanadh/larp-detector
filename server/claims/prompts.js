@@ -62,6 +62,17 @@ export function verificationInstructions({ type = 'world_fact', isAbsolute = fal
       + '"unverifiable" (cannot be checked from available knowledge — never guess).',
     'confidence is 0..1: how sure you are of the verdict itself.',
     'correction: a short plain-text correction or correct value, or "" if none. rationale: ONE short sentence (at most 20 words) explaining the verdict. correction: at most 15 words.',
+    'Prefer "supported" for statements that are widely accepted and approximately correct, including '
+      + 'order-of-magnitude quantities ("thousands of GPUs", "trillions of tokens") and hedged wording '
+      + '("typically", "usually", "generally", "around", "roughly"): an approximate magnitude is not '
+      + '"implausible" just because the exact number varies.',
+    'Do not contradict a broadly correct textbook simplification over unmentioned technical caveats '
+      + '(for example causal masking in attention, or implementation details): if the claim is right in '
+      + 'substance, return "supported". Words such as "all"/"every" describing how a mechanism works are '
+      + 'not absolute-metric claims.',
+    'If you return "contradicted" or "implausible" you MUST give a non-empty correction naming the correct '
+      + 'fact/value or why the claim cannot hold as stated; if you cannot state a correction, return '
+      + '"unverifiable" instead of guessing a bad verdict.',
   ];
   if (type === 'scenario_fact') {
     lines.push('This is a scenario_fact claim: verify it ONLY against the scenario card provided. '
