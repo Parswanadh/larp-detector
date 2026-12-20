@@ -9,7 +9,8 @@ import { transaction, nowIso } from '../db.js';
 import { getScenario, getThreshold, publicScenario, rowToScenario, setThreshold } from './db.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
-  extractTopicPhrase, pickBandLocal, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
+  extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
+import { pickBand } from '../scoring/decide.js';
 
 const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
 const isObj = v => v!==null && typeof v==='object' && !Array.isArray(v);
@@ -112,6 +113,10 @@ export function createGameHandler(opts={}) {
   const sessionTtlMs = opts.sessionTtlMs ?? 30*60*1000;
   const stepTimeoutMs = opts.stepTimeoutMs ?? (Number(process.env.STEP_TIMEOUT_MS)||45000);
   const jobTimeoutMs = opts.jobTimeoutMs ?? (Number(process.env.JOB_TIMEOUT_MS)||120000);
+  // R2-02 watchdog: a `processing` session with no live queued/running job is
+  // stuck once it has been processing for this long (safely above the job
+  // deadline plus queue wait: max(3*JOB_TIMEOUT_MS, 5 min) by default).
+  const stuckProcessingMs = (() => { const v = opts.stuckProcessingMs ?? Number(process.env.STUCK_PROCESSING_MS); return Number.isFinite(v) && v > 0 ? v : Math.max((Number(jobTimeoutMs) || 120000) * 3, 5 * 60 * 1000); })();
   const retentionDays = opts.reportRetentionDays ?? (Number(process.env.REPORT_RETENTION_DAYS)||30);
   const corsOrigins = opts.corsOrigins ?? process.env.CORS_ORIGINS ?? '';
   const resolver = createDepResolver(deps);
@@ -247,8 +252,11 @@ export function createGameHandler(opts={}) {
     let rawPath=row0.larp_clip_path; let extractedPath=null;
     jobStage.set(sessionId,'transcribing');
     const checkJobDeadline = () => { if (jobTimeoutMs && Date.now()-t0 > jobTimeoutMs) { const e=new Error('job timed out'); e.code='timeout'; e.status=504; throw e; } };
-    const removeFile = await resolver.resolve('removeFile').catch(()=>removeFileLocal);
+    // Initialise before the try so the finally cleanup can never fail on an
+    // uninitialised remover if dep resolution itself throws/hangs-free rejects.
+    let removeFile = removeFileLocal;
     try {
+      removeFile = await resolver.resolve('removeFile').catch(()=>removeFileLocal);
       if(!aiConfigured()) throw aiUnavailable();
       const extractAudio = await resolver.resolve('extractAudio');
       const transcribeClip = await resolver.resolve('transcribeClip');
@@ -282,7 +290,7 @@ export function createGameHandler(opts={}) {
       const bluff = Number(judged?.bluff_score ?? 100);
       const verdict = judged?.verdict || 'suspicious';
       const injection = judged?.injection || {detected:false,matches:[]};
-      const band = judged?.band || pickBandLocal({bluff_score:bluff,verdict,threshold,injection});
+      const band = judged?.band || pickBand({bluff_score:bluff,verdict,threshold,injection});
       const access = judged?.access || accessFor({bluff_score:bluff,verdict,threshold,injection});
       let review_line = judged?.review_line;
       if(!review_line && scenario) review_line=renderTemplate(scenario,band,row.topic||'',sessionId);
@@ -337,6 +345,22 @@ export function createGameHandler(opts={}) {
 
   async function sweepNow() {
     const now=new Date();
+    // R2-02 watchdog: `processing` sessions with NO live queued/running job
+    // that are past their (claim-extended) expiry OR have been processing
+    // longer than stuckProcessingMs (updated_at is set at claim) can never
+    // publish — mark them terminal error + delete temp files instead of
+    // letting them poll forever. Runs before the expired-error sweep below,
+    // so an already-expired stuck row is also reaped in the same sweep.
+    // Sessions with a live job (queue.has) are never touched.
+    try {
+      const stuckCutoff=new Date(now.getTime()-stuckProcessingMs).toISOString();
+      const stale=db.prepare("SELECT * FROM sessions WHERE status='processing' AND (expires_at < ? OR updated_at < ?)").all(now.toISOString(), stuckCutoff);
+      for(const r of stale){
+        if (queue.has(r.id)) continue;
+        const upd=db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE id=? AND status='processing'").run(GENERIC_ERROR, nowIso(), r.id);
+        if(upd.changes){ jobStage.delete(r.id); await removeSessionFiles(r); }
+      }
+    } catch {}
     // Expired deletable sessions (CR-07/CR-11): never `processing` or queued/
     // running jobs; `error` sessions past expiry are deleted too (transcripts
     // cascade). Targeted query instead of a full-table scan every minute.
@@ -511,9 +535,8 @@ export function createGameHandler(opts={}) {
         const claim=db.prepare("UPDATE sessions SET status='processing', expires_at=?, updated_at=? WHERE id=? AND status='topic_done'").run(claimExp,nowIso(),sessionId);
         if(claim.changes===0){ await drainRaw(req).catch(()=>{}); throw new ApiError(409,'already_submitted','Session already submitted'); }
         const rollbackClaim=()=>{ try{ db.prepare("UPDATE sessions SET status='topic_done', larp_clip_path=NULL, updated_at=? WHERE id=? AND status='processing'").run(nowIso(),sessionId); }catch{} };
-        const saveBody=await resolver.resolve('saveBody');
         let saved;
-        try{ saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
+        try{ const saveBody=await resolver.resolve('saveBody'); saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
         catch(e){ rollbackClaim(); const ae=toApiError(e); if(ae) throw ae; throw bad([{field:'(body)',message:'invalid clip'}]); }
         const filePath=saved.filePath||saved.path;
         if(!aiConfigured()){
