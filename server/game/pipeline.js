@@ -14,17 +14,41 @@ export const DEFAULT_MODELS = () => ({
 });
 export const aiUnavailable = (m='AI service unavailable') => new ApiError(503,'ai_unavailable',m);
 export function sanitizeTopicLocal(s) {
-  let out = String(s ?? '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/["'`“”]/g,'')
-    .replace(/[*_#>`~]/g,' ').replace(/\s+/g,' ').trim();
+  // Strict sanitiser aligned with scoring/decide.sanitizeTopic (CR-13/14):
+  // strip control/zero-width chars, quotes and markdown/bracket chars so a
+  // stored topic can never literally be `{topic}`, and truncate by code
+  // point so a surrogate pair is never split at the 60-char cap.
+  let out = String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200d\ufeff]/g,' ')
+    .replace(/["'`‘’“”«»]/g,'')
+    .replace(/[#*_~<>|\\[\]{}()]/g,'').replace(/\s+/g,' ').trim();
   // strip common conversational prefixes
   out = out.replace(/^(my topic is|topic is|i want to (?:talk about|discuss)|talk about|about|discuss)\s+/i,'').trim();
-  if (out.length > 60) out = out.slice(0,60).trim();
+  out = [...out].slice(0,60).join('').trim();
   // drop trailing punctuation-ish
   return out.replace(/[.!?]+$/,'').trim();
 }
 export function wordCount(text) {
   const t = String(text??'').trim(); if (!t) return 0;
-  return t.split(/\s+/).filter(Boolean).length;
+  // CR-19: emoji/punctuation-only tokens are not speech.
+  return t.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+}
+/** Error thrown by withTimeout when a step exceeds its deadline. */
+export class StepTimeoutError extends Error {
+  constructor(label) {
+    super(`${label} timed out`);
+    this.name = 'StepTimeoutError';
+    this.code = 'timeout';
+    this.status = 504;
+  }
+}
+/** Race a promise against a deadline; ms<=0 disables the timeout. */
+export function withTimeout(promise, ms, label = 'step') {
+  const p = Promise.resolve(promise);
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return p;
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new StepTimeoutError(label)), ms); timer.unref?.(); });
+  // Promise.race subscribes to p, so a late rejection is handled, not unhandled.
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 export function pickBandLocal({ bluff_score, verdict, threshold, injection }) {
   if (injection?.detected) return 'injection';
@@ -133,22 +157,40 @@ export class JobQueue {
     this.concurrency = Math.max(1, concurrency||2); this.worker=worker;
     this.maxPending = Math.max(1, maxPending||20);
     this.queue=[]; this.running=0; this.closed=false; this.waiters=[];
+    this._active = new Map(); // item -> count (queued + running)
+    this._runningItems = new Map(); // item -> count (running only)
   }
   /** Synchronous-capacity enqueue: {accepted, done}. Rejected when full/closed so callers can answer 503 busy before holding resources. */
   tryEnqueue(item) {
     if (this.closed || this.pending >= this.maxPending) return { accepted:false, done:Promise.resolve(false) };
     const done = new Promise((resolve)=>{
+      this._active.set(item, (this._active.get(item)||0)+1);
       this.queue.push({item,resolve}); this.pump();
     });
     return { accepted:true, done };
   }
+  /** Enqueue or throw loudly (CR-09): never silently drop a job after close/full. */
   enqueue(item) {
-    return this.tryEnqueue(item).done;
+    const r = this.tryEnqueue(item);
+    if (!r.accepted) throw new Error(this.closed ? 'JobQueue is closed' : 'JobQueue is full');
+    return r.done;
+  }
+  /** True while the item is queued or running (sweeper must not expire it). */
+  has(item) { return (this._active.get(item)||0) > 0; }
+  /** 1-based position while queued; undefined when running or absent. */
+  positionOf(item) {
+    const i = this.queue.findIndex((e) => e.item === item);
+    return i >= 0 ? i + 1 : undefined;
   }
   pump() {
     while (this.running < this.concurrency && this.queue.length) {
       const {item,resolve} = this.queue.shift(); this.running++;
-      (async()=>{ try{ await this.worker(item); }catch{} finally{ this.running--; resolve(); this.pump(); this.checkIdle(); } })();
+      this._runningItems.set(item, (this._runningItems.get(item)||0)+1);
+      (async()=>{ try{ await this.worker(item); }catch{} finally{
+        this.running--;
+        const rc=(this._runningItems.get(item)||0)-1; if(rc>0) this._runningItems.set(item,rc); else this._runningItems.delete(item);
+        const ac=(this._active.get(item)||0)-1; if(ac>0) this._active.set(item,ac); else this._active.delete(item);
+        resolve(); this.pump(); this.checkIdle(); } })();
     }
   }
   checkIdle(){ if(!this.running && !this.queue.length) { const w=this.waiters.splice(0); w.forEach(r=>r()); } }

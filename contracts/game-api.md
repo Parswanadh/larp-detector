@@ -2,13 +2,17 @@
 
 Base: `http://localhost:8787`. JSON unless stated. Errors use the shape from `contracts/api.md`:
 `{"error":"<code>","message":"...","details":[...]}`. Extra codes: `rate_limited` 429, `payload_too_large` 413,
-`unsupported_media_type` 415, `no_speech` 422, `topic_required` 409, `already_submitted` 409, `gone` 410.
+`unsupported_media_type` 415, `no_speech` 422, `topic_required` 409, `already_submitted` 409, `gone` 410,
+`busy` 503 (judging queue full/closed), `timeout` 504 (topic step deadline exceeded), `ai_unavailable` 503.
 Changing this file requires a PR reviewed by the integrator; agents must not edit it.
 
 ## Conventions
 - **Public routes** (no auth): everything under `/api/scenarios/random`, `/api/sessions...`. CORS: `Access-Control-Allow-Origin` = `CORS_ORIGINS` env (comma list) or `*` when unset; allow methods GET,POST,DELETE,OPTIONS; allow header `Content-Type`; answer `OPTIONS` with 204.
 - **Admin routes** need `Authorization: Bearer <ADMIN_TOKEN>` (same as `contracts/api.md`).
-- Rate limit public routes: 120 req/min/IP (in-memory), `429 rate_limited` with `Retry-After`.
+- Rate limit public routes: 120 req/min/IP (in-memory, `RATE_LIMIT_PER_MIN` env), `429 rate_limited` with `Retry-After`.
+  Expensive routes (`topic`/`submit`): 20/min/IP (`EXPENSIVE_RATE_LIMIT` env) — raise for a venue. Result polling
+  (`GET /api/sessions/:id/result`) has its OWN bucket, 600/min/IP (`RESULT_RATE_LIMIT_PER_MIN` env), so many
+  players behind one NAT IP are not throttled.
 - Session ids: 22+ char url-safe random (128-bit). Unknown/expired id -> `404 not_found`.
 - **Clip upload = raw request body** (NOT multipart): `POST` with `Content-Type: <mime>` and the recorded bytes as body.
   Allowed mime (parameters like `;codecs=opus` are allowed): `audio/webm`, `video/webm`, `audio/mp4`, `video/mp4`, `audio/ogg`, `audio/wav`, `audio/x-wav`, `audio/mpeg`.
@@ -43,7 +47,7 @@ Template bands: `granted_strong` (bluff_score < 15), `granted` (< threshold), `d
 | `POST /api/sessions` | `{"scenario_id": "velvet-rope"}` (optional; omitted = random) | `201 {"session_id":"...","scenario_id":"...","expires_at":"ISO"}`; records current `rubric_version` on the session |
 | `POST /api/sessions/:id/topic` | raw clip | `200 {"topic":"quantum computing","bouncer_line":"Interesting… quantum computing. Alright, start LARPing about quantum computing. Convince me."}` — `topic` = clean noun phrase <= 60 chars, no control chars, no quotes; `bouncer_line` = scenario `script.start_larp` with `{topic}` substituted. `422 no_speech` if fewer than 1 intelligible word (client should re-ask). May be called again while `created`/`topic_done` (overwrites). |
 | `POST /api/sessions/:id/submit` | raw clip | `202 {"status":"processing"}`. `409 topic_required` if no topic yet; `409 already_submitted` on second call. Starts the judging job |
-| `GET /api/sessions/:id/result` | - | `200 {"status":"processing"}` or `200 {"status":"done","access":"granted"\|"denied","review_line":"...","highlights":["..."]}` or `200 {"status":"error","message":"Judging failed, please play again"}`. `highlights` has 0-3 plain-text strings <= 120 chars. Header `Cache-Control: no-store` |
+| `GET /api/sessions/:id/result` | - | `200 {"status":"processing","stage":"queued"\|"transcribing"\|"judging","queue_position":N}` (`queue_position` 1-based, present only while `stage` is `queued`) or `200 {"status":"done","access":"granted"\|"denied","review_line":"...","highlights":["..."]}` or `200 {"status":"error","message":"Judging failed, please play again"}`. `highlights` has 0-3 plain-text strings <= 120 chars. Header `Cache-Control: no-store` |
 | `DELETE /api/sessions/:id` | - | `204` always (idempotent): deletes files, transcripts, claim checks, report, session |
 
 ## Admin routes (Bearer ADMIN_TOKEN)

@@ -603,6 +603,21 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "Step timed out (`timeout`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -2744,7 +2759,9 @@
               "already_submitted",
               "gone",
               "ai_unavailable",
-              "internal_error"
+              "internal_error",
+              "timeout",
+              "busy"
             ]
           },
           "message": {
@@ -3200,8 +3217,21 @@
             "enum": [
               "processing"
             ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "transcribing",
+              "judging"
+            ]
+          },
+          "queue_position": {
+            "type": "integer",
+            "minimum": 1
           }
-        }
+        },
+        "description": "While status is processing, stage reports queued/transcribing/judging; queue_position (1-based) is present only while queued."
       },
       "SessionResultDone": {
         "type": "object",
