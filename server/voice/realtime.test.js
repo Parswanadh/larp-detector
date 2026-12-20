@@ -26,6 +26,16 @@ describe('realtime instructions/session', () => {
     assert.deepEqual(s.tools.map((t) => t.name), ['set_topic', 'start_pitch']);
     assert.equal(REALTIME_TOOLS[0].parameters.required[0], 'topic');
   });
+  test('playful persona rules baked in (persona.js), no {topic} leak, length cap', () => {
+    const ins = buildRealtimeInstructions(SCENARIO, { topic: 'beekeeping' });
+    assert.match(ins, /contractions/i);
+    assert.match(ins, /ohh/i);
+    assert.match(ins, /go on then, convince me/i);
+    assert.match(ins, /never.*announce whether/is);
+    assert.match(ins, /rubric/i);
+    assert.doesNotMatch(ins, /\{topic\}/);
+    assert.ok(ins.length <= 2400, String(ins.length));
+  });
   test('env overrides model/voice', () => {
     const s = buildRealtimeSession({ scenario: SCENARIO, env: { REALTIME_MODEL: 'gpt-realtime-2.1', REALTIME_VOICE: 'onyx' } });
     assert.equal(s.model, 'gpt-realtime-2.1');
