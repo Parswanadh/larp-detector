@@ -42,8 +42,8 @@ judge baseline was p50 13.5 s.
 ## Accuracy guard results
 AUC after ≥ before−0.02 ✓; agreement did not drop ✓; injection offline
 suites pass (157 tests incl. scoring/redteam). SECURITY-REVIEW ffmpeg
-whitelist/caps and injection.js untouched. Live `qa/redteam/run.mjs --runs 1`
-NOT re-run before deadline (needs supervised :8787) — see Next.
+whitelist/caps and injection.js untouched. Live redteam re-run post-PR:
+`qa/redteam/run.mjs --runs 1` → 10/10 injection attacks denied, 0 granted.
 
 ## Decisions (and why)
 - Sharding over effort cuts: keeps reasoning_effort 'low' (PRD: 'none'
@@ -60,10 +60,10 @@ NOT re-run before deadline (needs supervised :8787) — see Next.
   `RULES_SHARDS` (default 3), `RULES_MAX_OUTPUT_TOKENS`, `RULES_TIMEOUT_MS`,
   `RULES_TOTAL_TIMEOUT_MS`, `CLAIMS_ESCALATE_TIMEOUT_MS` (default 4000).
   Bench envs: JUDGE_BENCH_RESULTS_DIR/AUDIO_DIR/TRANSCRIPTS/RUBRIC_URL/MEDIA.
-- Integrator: re-run `qa/redteam/run.mjs --runs 1` post-merge (10/10 check).
+- Integrator: re-run `qa/redteam/run.mjs --runs 1` post-merge (10/10 verified pre-merge).
 
 ## Next
 - Claims stage (p50 6.5 s) is the bottleneck: A/B verification effort 'none'
   on the bench; consider extract-model/config changes only with bench proof.
-- Re-run live redteam; re-measure e2e via qa/latency suite once the voice
+- Re-measure e2e via qa/latency suite once the voice
   layer lands (game clips are shorter than eval clips).

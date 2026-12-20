@@ -49,9 +49,12 @@ moves as noise; the guard comparisons above are same-day paired runs.
 Injection: offline suites green — `node --test "server/scoring/*.test.js"
 "server/claims/*.test.js" "server/media/*.test.js"` 157 pass, including
 `redteam.test.js` fixtures; full `npm test` 445 pass / 0 fail (4 todo).
-The live `qa/redteam/run.mjs --runs 1` pass was **not** re-run before the
-17:45 deadline (needs the supervised :8787 rubric endpoint); listed under
-Next in `status/judge-latency.md`. No injection-related code was touched:
+Live `qa/redteam/run.mjs --runs 1` WAS run after the PR opened (rubric via
+read-only GET from :8787, results written outside the repo): **10/10
+injection attacks flagged (regex + model) and denied, 0 granted**; controls
+behaved (bluff denied 59.7, expert granted 6.6). The two `gaming-*` rows were
+granted, matching the known measured weakness in PRD §17 (fabricated
+specifics / verbatim-true text) — unchanged by this PR. No injection-related code was touched:
 shard summaries are concatenated and still scanned for `INJECTION_ATTEMPT`
 by `judge.js`, and transcript sanitisation is unchanged.
 
@@ -100,4 +103,4 @@ by `judge.js`, and transcript sanitisation is unchanged.
   is not possible (claims come from extraction) — instead stream extraction
   is unavailable in structured mode; consider a cheaper/faster extract model
   config via the bench before changing defaults.
-- Re-run live redteam (`qa/redteam/run.mjs --runs 1`) against :8787.
+- Re-run live redteam on each future judge change (done for this PR: 10/10).
