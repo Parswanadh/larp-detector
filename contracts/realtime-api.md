@@ -100,6 +100,28 @@ Server-built **only** from the server-made decision (`access`/`score`/`required`
 review line is sanitised (markup, quotes, newlines and URLs stripped, length-capped), total
 ≤ 400 chars. The realtime model never decides access — it only voices this cue.
 
+## Live factcheck during the pitch (ADDITIVE — docs/voice/LIVE-FACTCHECK.md)
+During the pitch (after `start_pitch`, while `create_response=false`), the client may send
+transcript snippets from the realtime session's input transcription to
+`POST /api/sessions/:id/factcheck` (`{"text":"…","seq":N}`, session-bound, own 40/min/IP bucket).
+The server verifies fast (one fast-model call, 1500 ms hard timeout) and returns
+`{seq, checks[≤2], interject, kind, cue, latency_ms, degraded}`. When `interject:true`, the
+client feeds `cue` to the realtime model as `response.create` `{response:{instructions: cue}}`
+(the client briefly re-enables responses for that one line, then restores
+`create_response=false` and resumes recording). `cue` is server-authored and always begins
+`[LIVE-CHECK:challenge] `, `[LIVE-CHECK:probe] ` or `[LIVE-CHECK:nod] `.
+
+**Realtime instructions must therefore say** (persona/realtime owner): if a `response.create`
+instruction begins with `[LIVE-CHECK:challenge|probe|nod]`, react exactly as that instruction
+asks — ONE short playful line in character (≤15 words for challenge/probe, ≤10 for nod), hint
+at the correct fact in your own words for a challenge, ask the one pointed question for a probe,
+give the grudging reaction for a nod — then stop talking and let the player continue. Never
+mention checks/tools/servers, never say granted or denied, and never let a live-check change
+the verdict: access is decided only by the batch pipeline on `POST /submit`. When
+`degraded:true` or `interject:false` the client does nothing (no interruption). Per-session
+server caps (≤12 calls, ≤3 interjections, ≥12 s gap, one nod and one probe per session) mean
+most snippets simply return checks with `cue:null`.
+
 ## Pipeline interplay (unchanged)
 The LARP clip is still recorded locally by the client (video+audio) and judged by the batch
 pipeline on `POST /submit`; video is never sent to any model; audio is deleted after judging.

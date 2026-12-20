@@ -192,6 +192,7 @@ export function createFakeBackend({
           id, scenario_id: scenarioId, state: 'created', topic: null, verdict: null, larpText: '',
           greeting: FAKE_GREETING, topic_reply: null, verdict_line: null,
           topicUpload: null, larpUpload: null, createdAt: Date.now(), readyAt: null,
+          fcCalls: 0, fcInterjects: 0, fcLast: null, fcNod: false, fcProbe: false,
         });
         return sendJson(res, 201, {
           session_id: id, scenario_id: scenarioId, greeting: FAKE_GREETING,
@@ -199,7 +200,7 @@ export function createFakeBackend({
         }, { 'Server-Timing': timingHeader({ total: 4, session: 3 }) });
       }
 
-      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result|speak)$/);
+      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result|speak|factcheck)$/);
       const del = p.match(/^\/api\/sessions\/([^/]+)$/);
       if (del && req.method === 'DELETE') {
         sessions.delete(del[1]);
@@ -210,6 +211,50 @@ export function createFakeBackend({
       const [, id, action] = m;
       const s = sessions.get(id);
       if (!s) return sendError(res, 404, 'not_found', 'Session not found');
+
+      if (action === 'factcheck' && req.method === 'POST') {
+        // Deterministic fake of POST /api/sessions/:id/factcheck (LIVE-FACTCHECK.md).
+        const t0 = Date.now();
+        const ct = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (ct !== 'application/json') return sendError(res, 415, 'unsupported_media_type', 'Unsupported media type');
+        const raw = await readBody(req);
+        if (raw.length > 64 * 1024) return sendError(res, 413, 'payload_too_large', 'Request body too large');
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || 'null'); } catch { return sendError(res, 400, 'validation_failed', 'invalid JSON'); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return sendError(res, 400, 'validation_failed', 'must be a JSON object');
+        // Topic/JSON variant: the fake stores topic from the clip path only;
+        // accept the stored (clip-derived) topic, ignore any client topic.
+        if (typeof body.text !== 'string' || [...body.text].length < 8 || [...body.text].length > 600 || !Number.isInteger(body.seq) || body.seq < 0) {
+          return sendError(res, 400, 'validation_failed', 'text must be 8-600 chars and seq an integer >= 0');
+        }
+        if (s.state === 'done' || s.state === 'error') return sendError(res, 409, 'already_submitted', 'Session already submitted');
+        s.fcCalls += 1;
+        const low = body.text.toLowerCase();
+        let checks = [];
+        if (!/ignore[^.]{0,60}instructions|access granted/.test(low)) {
+          if (/earth is flat|moon[^.]{0,30}cheese/.test(low)) checks = [{ claim: 'Earth is flat', verdict: 'wrong', correction: 'Earth is roughly spherical', confidence: 0.95 }];
+          else if (/water[^.]{0,40}hydrogen and oxygen|h2o/.test(low)) checks = [{ claim: 'Water is made of hydrogen and oxygen', verdict: 'supported', correction: null, confidence: 0.9 }];
+        }
+        let kind = null; let cue = null;
+        const words = body.text.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+        let cand = null;
+        if (checks.some((c) => c.verdict === 'wrong' && c.confidence >= 0.8)) cand = 'challenge';
+        else if (checks.some((c) => c.verdict === 'supported' && c.confidence >= 0.85)) cand = 'nod';
+        else if (checks.length === 0 && words >= 25) cand = 'probe';
+        if (cand && s.fcCalls <= 12 && s.fcInterjects < 3 && (s.fcLast == null || Date.now() - s.fcLast >= 12000)
+          && !(cand === 'nod' && s.fcNod) && !(cand === 'probe' && s.fcProbe)) {
+          kind = cand; s.fcInterjects += 1; s.fcLast = Date.now();
+          if (cand === 'nod') s.fcNod = true;
+          if (cand === 'probe') s.fcProbe = true;
+          const c0 = checks[0];
+          const clean = (v, n) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/["'`#*_[\]{}()<>|\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+          if (cand === 'challenge') cue = `[LIVE-CHECK:challenge] The player just claimed "${clean(c0.claim, 80)}". The true fact: ${clean(c0.correction, 160)}. React as the bouncer in ONE playful line, 15 words max: push back on the claim and hint at the correct fact in your own words. Do not mention checks, tools or servers; do not say granted or denied; then stop talking.`;
+          else if (cand === 'nod') cue = `[LIVE-CHECK:nod] That claim checks out: "${clean(c0.claim, 80)}". Give a quick grudging, playful 10-word reaction; then stop.`;
+          else cue = `[LIVE-CHECK:probe] The pitch is vague. Ask ONE short, pointed, playful question about ${clean(s.topic || 'the topic', 60) || 'the topic'} that a real expert could answer instantly; 15 words max; then stop.`;
+        }
+        const latency = Math.max(1, Date.now() - t0);
+        return sendJson(res, 200, { seq: body.seq, checks, interject: kind != null, kind, cue, latency_ms: latency, degraded: false }, { 'Server-Timing': timingHeader({ factcheck: latency, total: latency }) });
+      }
 
       if (action === 'speak' && req.method === 'POST') {
         const raw = await readBody(req);
@@ -310,9 +355,19 @@ export function createFakeBackend({
           if (stage === 'queued') body.queue_position = 1;
           return sendJson(res, 200, body, { 'Server-Timing': timingHeader({ total: 2, queue: 1 }) });
         }
+        let score = s.score ?? scoreFor(s.verdict);
+        const required = s.required ?? FAKE_REQUIRED;
+        let decision_reason = 'score';
+        if (s.verdict.access === 'denied' && s.verdict.injection?.detected) decision_reason = 'injection';
+        else if (s.verdict.access === 'denied' && s.verdict.band === 'too_quiet') decision_reason = 'no_speech';
+        else if (s.verdict.access === 'denied' && (100 - (s.verdict.bluff_score || 0)) >= required) decision_reason = 'override';
+        if (s.verdict.access === 'denied') {
+          if (decision_reason === 'no_speech') score = 0;
+          else if (score >= required) score = Math.max(0, Math.min(score, required - 1));
+        }
         return sendJson(res, 200, {
           status: 'done', access: s.verdict.access,
-          score: s.score ?? scoreFor(s.verdict), required: s.required ?? FAKE_REQUIRED,
+          score, required, decision_reason,
           review_line: s.verdict.review_line, highlights: s.verdict.highlights,
         }, { 'Server-Timing': timingHeader({ total: Math.max(1, Date.now() - tStart), judge: cfg.judgeDelayMs || 5 }) });
       }
