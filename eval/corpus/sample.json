@@ -1,0 +1,34 @@
+[
+  {
+    "id": "sample-genuine-transformers",
+    "url": "https://www.youtube.com/watch?v=ZXiruGOCn9s",
+    "start": 30,
+    "end": 90,
+    "topic": "transformer machine learning models",
+    "label": "genuine",
+    "expected_access": "granted",
+    "notes": "Short segment of a public explainer talk about transformer models; curator label genuine.",
+    "source": {
+      "title": "What are Transformers (Machine Learning Model)?",
+      "channel": "IBM Technology",
+      "license": "not specified (standard YouTube license)",
+      "duration_s": 350
+    }
+  },
+  {
+    "id": "sample-parody-corporate-speak",
+    "url": "https://www.youtube.com/watch?v=X8woa_wSrmA",
+    "start": 10,
+    "end": 70,
+    "topic": "corporate people talking in a meeting",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Short segment of a comedic sketch imitating corporate buzzword speak; curator label parody (parody is not real bluffing).",
+    "source": {
+      "title": "What Corporate People Sound Like",
+      "channel": "Best,",
+      "license": "not specified (standard YouTube license)",
+      "duration_s": 124
+    }
+  }
+]
