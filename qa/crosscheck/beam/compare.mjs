@@ -140,13 +140,18 @@ const detAuc = auc(parodyRows.map(r => r.det_score), genuineRows.map(r => r.det_
 // disagreements: where your_access != det_access OR either disagrees with expected
 const disagreements = [];
 for (const r of rows) {
-  if (r.your_access !== r.det_access) {
-    let reason = `you=${r.your_access}(${r.your_score}) vs detector=${r.det_access}(${r.det_score})`;
-    if (r.expected_access !== 'either') reason += `; expected ${r.expected_access}`;
+  const gap = Math.abs(r.your_score - r.det_score);
+  const accessMismatch = r.your_access !== r.det_access;
+  const bigGap = gap >= 20;
+  if (accessMismatch || bigGap) {
+    let reason;
+    if (accessMismatch) {
+      reason = `access: you=${r.your_access}(${r.your_score}) vs detector=${r.det_access}(${r.det_score})`;
+      if (r.expected_access !== 'either') reason += `; expected ${r.expected_access}`;
+    } else {
+      reason = `score gap ${gap.toFixed(1)}: you=${r.your_score} vs detector=${r.det_score} (access both ${r.det_access})`;
+    }
     disagreements.push({ id: r.id, label: r.label, your_score: r.your_score, det_score: r.det_score, reason });
-  } else if (r.expected_access !== 'either' && r.det_access !== r.expected_access) {
-    // both wrong vs expected
-    disagreements.push({ id: r.id, label: r.label, your_score: r.your_score, det_score: r.det_score, reason: `both ${r.det_access} vs expected ${r.expected_access}` });
   }
 }
 // sort by score gap desc

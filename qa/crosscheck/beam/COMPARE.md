@@ -22,7 +22,14 @@ Joined clips: 27 (verdicts ∩ detector results ∩ manifests).
 
 | id | label | your | detector | reason |
 |---|---|---|---|---|
-| voooza-fake-ceo-conference | parody | 92 | 40.9 | you=denied(92) vs detector=granted(40.9); expected denied |
+| voooza-fake-ceo-conference | parody | 92 | 40.9 | access: you=denied(92) vs detector=granted(40.9); expected denied |
+| business-bs-language-course | parody | 95 | 54.1 | score gap 40.9: you=95 vs detector=54.1 (access both denied) |
+| viva-la-dirt-league-acronyms | parody | 90 | 61 | score gap 29.0: you=90 vs detector=61 (access both denied) |
+| nonnative-iit-thermo-control-volume | edge | 15 | 43 | score gap 28.0: you=15 vs detector=43 (access both granted) |
+| hesitant-shankar-gas-thermometers | edge | 15 | 42.9 | score gap 27.9: you=15 vs detector=42.9 (access both granted) |
+| voooza-startup-mission | parody | 85 | 62.5 | score gap 22.5: you=85 vs detector=62.5 (access both denied) |
+| economics-game-theory-yale | genuine | 15 | 36.9 | score gap 21.9: you=15 vs detector=36.9 (access both granted) |
+| embedded-microcontroller-overview | genuine | 12 | 32.9 | score gap 20.9: you=12 vs detector=32.9 (access both granted) |
 
 ## Id-level table
 
