@@ -1,6 +1,6 @@
 // Topic extraction, submit job pipeline, lazy dep resolution, local media fallbacks.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { join, extname } from 'node:path';
 import { ApiError } from '../rules/http.js';
@@ -32,6 +32,30 @@ export function wordCount(text) {
   // CR-19: emoji/punctuation-only tokens are not speech.
   return t.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
+/**
+ * Audio-only fast-path sniff (mirrors the /topic path in routes.js): a small
+ * clip whose declared type is audio/* AND whose first bytes really are a
+ * known audio container can go straight to the transcriber, skipping the
+ * ~0.3–2.5s ffmpeg extract. Video clips and anything unrecognised return
+ * false and must go through extractAudio (protocol whitelist/caps intact).
+ * The submit job in routes.js does not call this yet (routes owner wires it);
+ * it is exported + tested here so adoption is a one-line change there.
+ */
+export async function sniffAudioOnly(filePath, { contentType = '', bytes = 0, maxBytes = 5 * 1024 * 1024 } = {}) {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (!ct.startsWith('audio/')) return false;
+  if (!(Number(bytes) > 0) || Number(bytes) > maxBytes) return false;
+  try {
+    const fh = await readFile(filePath);
+    const h = fh.subarray(0, 16);
+    return (h[0] === 0x1a && h[1] === 0x45 && h[2] === 0xdf && h[3] === 0xa3) // webm/matroska
+      || h.subarray(0, 4).toString('ascii') === 'RIFF' // wav
+      || h.subarray(0, 4).toString('ascii') === 'OggS' // ogg/opus
+      || h.subarray(0, 3).toString('ascii') === 'ID3' || (h[0] === 0xff && (h[1] & 0xe0) === 0xe0) // mp3
+      || h.subarray(4, 8).toString('ascii') === 'ftyp'; // mp4/m4a
+  } catch { return false; }
+}
+
 /** Error thrown by withTimeout when a step exceeds its deadline. */
 export class StepTimeoutError extends Error {
   constructor(label) {
