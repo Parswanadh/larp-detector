@@ -29,6 +29,16 @@ export class RateLimiter {
   }
   stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
 }
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+// The server binds to localhost only, so a loopback peer is the Cloudflare tunnel (cloudflared).
+// Only then do we trust CF-Connecting-IP / X-Forwarded-For; otherwise a remote client could spoof its bucket.
 export function clientIp(req) {
-  return req.socket?.remoteAddress || req.headers?.['x-forwarded-for'] || 'unknown';
+  const peer = req.socket?.remoteAddress || 'unknown';
+  if (LOOPBACK.has(peer)) {
+    const cf = String(req.headers?.['cf-connecting-ip'] || '').trim();
+    if (cf && cf.length <= 64) return cf;
+    const xff = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+    if (xff && xff.length <= 64) return xff;
+  }
+  return peer;
 }
