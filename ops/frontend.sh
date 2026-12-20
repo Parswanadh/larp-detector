@@ -81,9 +81,10 @@ cmd_status() {
   fi
   echo "build_time=${stat_fmt}"
   local bytes=""
-  bytes="$(du -sb "${dir}" 2>/dev/null | cut -f1 || true)"
-  if [[ -z "${bytes}" ]]; then
-    bytes="$(du -sk "${dir}" 2>/dev/null | cut -f1 | awk '{print $1 * 1024}' || true)"
+  # -L: --dir is usually the `current` symlink; count the bundle, not the link.
+  bytes="$(du -sbL "${dir}" 2>/dev/null | cut -f1 || true)"
+  if [[ -z "${bytes}" || "${bytes}" = "0" ]]; then
+    bytes="$(du -skL "${dir}" 2>/dev/null | cut -f1 | awk '{print $1 * 1024}' || true)"
   fi
   echo "bundle_size_bytes=${bytes}"
   local entries=""

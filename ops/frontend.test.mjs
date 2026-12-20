@@ -4,7 +4,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,7 +54,7 @@ describe('ops/frontend.sh', () => {
     try {
       mkdirSync(join(dir, 'assets'), { recursive: true });
       writeFileSync(join(dir, 'index.html'), '<!doctype html><title>fixture</title>');
-      writeFileSync(join(dir, 'assets', 'index-abc.js'), 'console.log(1)');
+      writeFileSync(join(dir, 'assets', 'index-abc.js'), `console.log(1);${'x'.repeat(2048)}`);
       const r = run(['status', '--dir', dir]);
       assert.equal(r.status, 0, r.stderr);
       assert.match(r.stdout, new RegExp(`FRONTEND_DIR=${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
@@ -62,6 +62,17 @@ describe('ops/frontend.sh', () => {
       assert.match(r.stdout, /build_time=\S/);
       assert.match(r.stdout, /bundle_size_bytes=[1-9][0-9]*/);
       assert.match(r.stdout, /asset_files=1/);
+      // Through a `current`-style symlink (sibling link -> dir) the size
+      // must be the bundle's, not the link's.
+      const link = `${dir}-current`;
+      symlinkSync(dir, link);
+      try {
+        const viaLink = run(['status', '--dir', link]);
+        assert.equal(viaLink.status, 0, viaLink.stderr);
+        assert.match(viaLink.stdout, /bundle_size_bytes=[1-9][0-9]{2,}/);
+      } finally {
+        rmSync(link, { force: true });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
