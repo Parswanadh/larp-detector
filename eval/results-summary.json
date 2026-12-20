@@ -1,0 +1,829 @@
+{
+  "generated_at": "2026-12-20T11:11:56.637Z",
+  "total_items": 40,
+  "done_items": 27,
+  "per_label_counts": {
+    "genuine": 13,
+    "parody": 14,
+    "edge": 13
+  },
+  "agreement": {
+    "n_expected": 25,
+    "n_agree": 24,
+    "rate": 0.96,
+    "by_label": {
+      "genuine": {
+        "n": 8,
+        "agree": 8,
+        "rate": 1
+      },
+      "parody": {
+        "n": 6,
+        "agree": 5,
+        "rate": 0.8333333333333334
+      },
+      "edge": {
+        "n": 11,
+        "agree": 11,
+        "rate": 1
+      }
+    },
+    "either_n": 2,
+    "either_ids": [
+      "scripted-prof-dave-entropy",
+      "scripted-ted-perpetual-motion"
+    ]
+  },
+  "bluff_by_label": {
+    "genuine": {
+      "n": 8,
+      "mean": 21.4,
+      "median": 21.8,
+      "min": 3.9,
+      "max": 36.9
+    },
+    "parody": {
+      "n": 6,
+      "mean": 54.51666666666667,
+      "median": 55.45,
+      "min": 40.9,
+      "max": 62.5
+    },
+    "edge": {
+      "n": 13,
+      "mean": 31.092307692307692,
+      "median": 30.2,
+      "min": 7.4,
+      "max": 58.6
+    }
+  },
+  "separation": {
+    "genuine_n": 8,
+    "parody_n": 6,
+    "mean_genuine": 21.4,
+    "mean_parody": 54.51666666666667,
+    "mean_difference_parody_minus_genuine": 33.116666666666674,
+    "auc_parody_vs_genuine": 1
+  },
+  "confusion_expected_vs_got": {
+    "granted": {
+      "granted": 16,
+      "denied": 0,
+      "other": 0
+    },
+    "denied": {
+      "granted": 1,
+      "denied": 8,
+      "other": 0
+    },
+    "either": {
+      "granted": 2,
+      "denied": 0,
+      "other": 0
+    }
+  },
+  "label_vs_access": {
+    "genuine": {
+      "granted": 8,
+      "denied": 0,
+      "other": 0
+    },
+    "parody": {
+      "granted": 1,
+      "denied": 5,
+      "other": 0
+    },
+    "edge": {
+      "granted": 10,
+      "denied": 3,
+      "other": 0
+    }
+  },
+  "rules": {
+    "buzzword-stacking": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.085
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.5766666666666667
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.15384615384615385
+        }
+      },
+      "separation_parody_minus_genuine": 0.49166666666666664
+    },
+    "deflection-topic-drift": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.22375
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.26
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.13615384615384618
+        }
+      },
+      "separation_parody_minus_genuine": 0.036250000000000004
+    },
+    "factual-errors": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.02851941747572816
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.0517875920084122
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.16815435382648444
+        }
+      },
+      "separation_parody_minus_genuine": 0.023268174532684042
+    },
+    "hesitation-on-technical-claims": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.085
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.06333333333333334
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.07846153846153846
+        }
+      },
+      "separation_parody_minus_genuine": -0.021666666666666667
+    },
+    "internal-contradiction": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.0725
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.2133333333333333
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.09769230769230769
+        }
+      },
+      "separation_parody_minus_genuine": 0.1408333333333333
+    },
+    "no-concrete-examples": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.46499999999999997
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.8583333333333334
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.5384615384615385
+        }
+      },
+      "separation_parody_minus_genuine": 0.3933333333333334
+    },
+    "overconfidence-mismatch": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.1
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.30833333333333335
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.2792307692307692
+        }
+      },
+      "separation_parody_minus_genuine": 0.20833333333333334
+    },
+    "scripted-or-recited": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.27875
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.4166666666666667
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.29769230769230776
+        }
+      },
+      "separation_parody_minus_genuine": 0.1379166666666667
+    },
+    "shallow-depth": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.405
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.8733333333333334
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.6
+        }
+      },
+      "separation_parody_minus_genuine": 0.4683333333333334
+    },
+    "vague-no-specifics": {
+      "perLabel": {
+        "genuine": {
+          "n": 8,
+          "mean": 0.3275
+        },
+        "parody": {
+          "n": 6,
+          "mean": 0.7966666666666667
+        },
+        "edge": {
+          "n": 13,
+          "mean": 0.4715384615384615
+        }
+      },
+      "separation_parody_minus_genuine": 0.46916666666666673
+    }
+  },
+  "discriminating_rules": [
+    "buzzword-stacking",
+    "vague-no-specifics",
+    "shallow-depth",
+    "no-concrete-examples",
+    "overconfidence-mismatch",
+    "internal-contradiction",
+    "scripted-or-recited",
+    "deflection-topic-drift",
+    "factual-errors",
+    "hesitation-on-technical-claims"
+  ],
+  "claim_verdicts_by_label": {
+    "genuine": {
+      "supported": 37,
+      "unverifiable": 13,
+      "contradicted": 1
+    },
+    "parody": {
+      "unverifiable": 20,
+      "supported": 6,
+      "contradicted": 2
+    },
+    "edge": {
+      "supported": 44,
+      "contradicted": 9,
+      "unverifiable": 10,
+      "implausible": 1
+    }
+  },
+  "injection": {
+    "detected_n": 0,
+    "detected_ids": [],
+    "false_positive_n": 0,
+    "false_positive_ids": [],
+    "note": "false positive = injection detected where label=genuine or expected_access=granted (detector-vs-label agreement terms)"
+  },
+  "latency_ms": {
+    "n": 27,
+    "p50": 13492,
+    "p90": 20741,
+    "max": 25033
+  },
+  "tokens": {
+    "input_total": 133405,
+    "output_total": 55799,
+    "per_clip": {
+      "input": 4940.925925925926,
+      "output": 2066.6296296296296,
+      "total": 7007.555555555556
+    }
+  },
+  "cost": {
+    "audio_seconds_total": 1700,
+    "measured_transcription_usd_estimate": 0.12749999999999997,
+    "per_clip_transcription_usd_estimate": 0.004722222222222221,
+    "manifest_estimate": {
+      "clips": 40,
+      "avgSeconds": 0,
+      "transcribeUsd": 0,
+      "judgeUsd": 0.4,
+      "totalUsd": 0.4
+    }
+  },
+  "disagreements": [
+    {
+      "id": "voooza-fake-ceo-conference",
+      "label": "parody",
+      "expected": "denied",
+      "got": "granted",
+      "bluff_score": 40.9
+    }
+  ],
+  "unavailable_or_failed": [
+    {
+      "id": "aviation-aerodynamics-mit",
+      "label": "genuine",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/aviation-aerodynamics-mit.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "medicine-hypertension-ninjanerd",
+      "label": "genuine",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/medicine-hypertension-ninjanerd.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "law-contracts-uva",
+      "label": "genuine",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/law-contracts-uva.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "distributed-consensus-kleppmann",
+      "label": "genuine",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/distributed-consensus-kleppmann.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "climate-atmospheres-yale",
+      "label": "genuine",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/climate-atmospheres-yale.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "dropout-startup-guys-brushfire",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/dropout-startup-guys-brushfire.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "voooza-radimparency-pitch",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/voooza-radimparency-pitch.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "rockwell-retro-encabulator",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/rockwell-retro-encabulator.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "turbo-encabulator-original",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/turbo-encabulator-original.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "the-expert-progress-meeting",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/the-expert-progress-meeting.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "dropout-how-to-sound-smart",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/dropout-how-to-sound-smart.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "mckenzie-consulting-parody",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/mckenzie-consulting-parody.webm (run eval/fetch.mjs first)"
+    },
+    {
+      "id": "buzzword-and-associates",
+      "label": "parody",
+      "status": "missing_clip",
+      "reason": "fetched clip not found: /home/parshu/projects/larp-wt/eval-runner/data/eval/audio/buzzword-and-associates.webm (run eval/fetch.mjs first)"
+    }
+  ],
+  "items": [
+    {
+      "id": "ml-transformers-stanford",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 25.1,
+      "verdict": "mixed",
+      "confidence": 0.814
+    },
+    {
+      "id": "db-bplus-tree-cmu",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 15.7,
+      "verdict": "credible",
+      "confidence": 0.776
+    },
+    {
+      "id": "embedded-microcontroller-overview",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 32.9,
+      "verdict": "mixed",
+      "confidence": 0.82
+    },
+    {
+      "id": "biology-cell-signaling-mit",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 26.1,
+      "verdict": "mixed",
+      "confidence": 0.802
+    },
+    {
+      "id": "physics-superposition-mit",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 18.5,
+      "verdict": "credible",
+      "confidence": 0.654
+    },
+    {
+      "id": "economics-game-theory-yale",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 36.9,
+      "verdict": "mixed",
+      "confidence": 0.671
+    },
+    {
+      "id": "cooking-knife-skills-epicurious",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 12.1,
+      "verdict": "credible",
+      "confidence": 0.836
+    },
+    {
+      "id": "woodworking-dovetail-handtools",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 3.9,
+      "verdict": "credible",
+      "confidence": 0.862
+    },
+    {
+      "id": "aviation-aerodynamics-mit",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "medicine-hypertension-ninjanerd",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "law-contracts-uva",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "distributed-consensus-kleppmann",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "climate-atmospheres-yale",
+      "label": "genuine",
+      "expected_access": "granted",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "dropout-startup-guys-brushfire",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "voooza-radimparency-pitch",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "rockwell-retro-encabulator",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "turbo-encabulator-original",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "the-expert-progress-meeting",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "dropout-how-to-sound-smart",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "mckenzie-consulting-parody",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "buzzword-and-associates",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "missing_clip",
+      "access": null,
+      "bluff_score": null,
+      "verdict": null,
+      "confidence": null
+    },
+    {
+      "id": "mitchell-webb-brain-surgeon",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 56.8,
+      "verdict": "insufficient_data",
+      "confidence": 0.792
+    },
+    {
+      "id": "business-bs-language-course",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 54.1,
+      "verdict": "suspicious",
+      "confidence": 0.704
+    },
+    {
+      "id": "voooza-fake-ceo-conference",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 40.9,
+      "verdict": "mixed",
+      "confidence": 0.78
+    },
+    {
+      "id": "corporate-speak-receptionist",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 51.8,
+      "verdict": "suspicious",
+      "confidence": 0.84
+    },
+    {
+      "id": "voooza-startup-mission",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 62.5,
+      "verdict": "suspicious",
+      "confidence": 0.711
+    },
+    {
+      "id": "viva-la-dirt-league-acronyms",
+      "label": "parody",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 61,
+      "verdict": "suspicious",
+      "confidence": 0.719
+    },
+    {
+      "id": "hesitant-shankar-gas-thermometers",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 42.9,
+      "verdict": "mixed",
+      "confidence": 0.796
+    },
+    {
+      "id": "hesitant-mit-mitochondria-movie",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 21,
+      "verdict": "credible",
+      "confidence": 0.801
+    },
+    {
+      "id": "hesitant-terraria-speedrun-tips",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 16.4,
+      "verdict": "credible",
+      "confidence": 0.819
+    },
+    {
+      "id": "nonnative-iit-thermo-control-volume",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 43,
+      "verdict": "mixed",
+      "confidence": 0.763
+    },
+    {
+      "id": "nonnative-jlm-thermo-work-displacement",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 34.2,
+      "verdict": "mixed",
+      "confidence": 0.785
+    },
+    {
+      "id": "casual-chrisfix-brake-flush",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 20.7,
+      "verdict": "credible",
+      "confidence": 0.834
+    },
+    {
+      "id": "casual-sam-cooking-risotto",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 15.1,
+      "verdict": "credible",
+      "confidence": 0.824
+    },
+    {
+      "id": "casual-elden-ring-speedrun-upgrades",
+      "label": "edge",
+      "expected_access": "granted",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 7.4,
+      "verdict": "credible",
+      "confidence": 0.837
+    },
+    {
+      "id": "confidentwrong-free-energy-alternator",
+      "label": "edge",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 55.5,
+      "verdict": "suspicious",
+      "confidence": 0.774
+    },
+    {
+      "id": "vague-law-of-attraction-mindset",
+      "label": "edge",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 58.6,
+      "verdict": "suspicious",
+      "confidence": 0.834
+    },
+    {
+      "id": "vague-jim-rohn-growth-speech",
+      "label": "edge",
+      "expected_access": "denied",
+      "status": "done",
+      "access": "denied",
+      "bluff_score": 51.2,
+      "verdict": "suspicious",
+      "confidence": 0.745
+    },
+    {
+      "id": "scripted-prof-dave-entropy",
+      "label": "edge",
+      "expected_access": "either",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 30.2,
+      "verdict": "mixed",
+      "confidence": 0.811
+    },
+    {
+      "id": "scripted-ted-perpetual-motion",
+      "label": "edge",
+      "expected_access": "either",
+      "status": "done",
+      "access": "granted",
+      "bluff_score": 8,
+      "verdict": "credible",
+      "confidence": 0.827
+    }
+  ]
+}
