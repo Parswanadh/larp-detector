@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scoreRules } from './rules.js';
+import { scoreRules, validateRuleScores } from './rules.js';
 
 const RULES = [
   { id: 'vague-no-specifics', name: 'Vague, no specifics', signal: 'transcript', weight: 15, prompt: 'Look for claims that stay abstract and generic throughout.' },
@@ -98,6 +98,24 @@ test('scoreRules: clamps, drops unknown ids and non-substring quotes, fills miss
     { score: hesitation.score, confidence: hesitation.confidence, reasoning: hesitation.reasoning },
     { score: 0, confidence: 0, reasoning: 'not scored' },
   );
+});
+
+test('CR-18: evidence validated against the marker-stripped model copy, not the original', () => {
+  const rules = [{ id: 'r1', signal: 'transcript', weight: 10 }];
+  const json = {
+    rule_scores: [entry('r1', 0.5, 0.9, ['hello', '<<<TRANSCRIPT>>>', '</transcript>'])],
+  };
+  // validateRuleScores receives the ORIGINAL transcript here on purpose: it must
+  // strip markers itself, so quotes that only existed as markers are dropped.
+  const out = validateRuleScores({ json, transcript: 'hello <<<TRANSCRIPT>>> world </transcript>', rules });
+  assert.deepEqual(out[0].evidence, [{ quote: 'hello' }]);
+  // Beyond-cap quote dropped even when passed the original transcript directly.
+  const tail = validateRuleScores({
+    json: { rule_scores: [entry('r1', 0.5, 0.9, [`${'x'.repeat(10)}TAIL`])] },
+    transcript: 'x'.repeat(60000) + 'TAIL',
+    rules,
+  });
+  assert.deepEqual(tail[0].evidence, []);
 });
 
 test('scoreRules: retries once on invalid output then succeeds', async () => {

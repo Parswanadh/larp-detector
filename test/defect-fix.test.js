@@ -51,8 +51,8 @@ test('CR-12: memory stays bounded (prune drops aged buckets/timestamps)', () => 
   assert.ok(stored <= 2, `stored=${stored}`);
 });
 
-// ---------- CR-17 / CR-18: owned by judge-speed -> todo, precise ----------
-test('CR-17: low-confidence FIRST duplicate blocks later valid score (first wins)', { todo: 'CR-17 (judge-speed/server/scoring/aggregate.js:70-79): evaluated set only on success, so a first duplicate with confidence<0.2 does not block a later valid duplicate. Expected per "first wins" comment: later duplicate ignored => bluff 0, confidence 0, rule in not_evaluated. Zero-claim factual sub-case also needs integrator decision (see docs/CODE-REVIEW.md CR-17).' }, async () => {
+// ---------- CR-17 / CR-18 (agg-fix): flipped from todo to real tests ----------
+test('CR-17: low-confidence FIRST duplicate blocks later valid score (first wins)', async () => {
   const { aggregate } = await import('../server/scoring/aggregate.js');
   const out = aggregate({ rubricRules: [{ id: 'a', weight: 10, signal: 'transcript' }], rule_scores: [{ rule_id: 'a', score: 0, confidence: 0.1 }, { rule_id: 'a', score: 1, confidence: 1 }], wordCount: 100 });
   assert.equal(out.bluff_score, 0);
@@ -60,7 +60,23 @@ test('CR-17: low-confidence FIRST duplicate blocks later valid score (first wins
   assert.ok(out.not_evaluated.includes('a'));
 });
 
-test('CR-18: evidence quoted from beyond the 50000-char safeTranscript cap must be dropped', { todo: 'CR-18 (judge-speed/server/scoring/rules.js validateRuleScores/scoreRules): evidence is checked with text.includes(quote) against the ORIGINAL transcript, but the model saw safeTranscript (marker-stripped, slice(0,50000)). A quote only present after char 50000 validates today yet was never seen by the model. Expected: evidence filtered against safeTranscript => [].' }, async () => {
+test('CR-17b: zero-claim factual sentinel (score 0, confidence 0.2) is not evaluated', async () => {
+  const { aggregate } = await import('../server/scoring/aggregate.js');
+  const only = aggregate({ rubricRules: [{ id: 'factual-errors', weight: 20, signal: 'transcript' }], rule_scores: [{ rule_id: 'factual-errors', score: 0, confidence: 0.2 }], wordCount: 100 });
+  assert.equal(only.bluff_score, 0);
+  assert.equal(only.confidence, 0);
+  assert.deepEqual(only.not_evaluated, ['factual-errors']);
+  // A non-sentinel factual score (score > 0 at the same confidence) still counts.
+  const mixed = aggregate({
+    rubricRules: [{ id: 'a', weight: 10, signal: 'transcript' }, { id: 'factual-errors', weight: 20, signal: 'transcript' }],
+    rule_scores: [{ rule_id: 'a', score: 1, confidence: 1 }, { rule_id: 'factual-errors', score: 0.5, confidence: 0.2 }],
+    wordCount: 100,
+  });
+  assert.equal(mixed.bluff_score, 85.7); // 100*(10*1*1 + 20*0.2*0.5)/(10 + 4)
+  assert.equal(mixed.confidence, 0.467); // 14/30
+});
+
+test('CR-18: evidence quoted from beyond the 50000-char safeTranscript cap must be dropped', async () => {
   const { scoreRules } = await import('../server/scoring/rules.js');
   const tail = 'TAILQUOTE_ONLY_BEYOND_CAP';
   const transcript = 'x'.repeat(60000) + tail;
