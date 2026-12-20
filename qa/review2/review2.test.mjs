@@ -3,7 +3,7 @@
 // Passing tests pin behaviour verified CORRECT. { todo } tests assert the expected
 // behaviour for a suspected defect and are EXPECTED TO FAIL until fixed (suite stays green).
 // Run: node --test "qa/review2/*.test.mjs"
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -121,13 +121,26 @@ test('ai: per-attempt timeout covers hung BODY read (fix verified)', async () =>
   assert.ok(Date.now() - t0 < 1500);
 });
 test('R2-05 ai: explicit Infinity timeouts must disable, not instantly time out', { todo: 'R2-05 parseTimeoutMs allows Infinity; setTimeout(Infinity) is clamped to ~1ms (TimeoutOverflowWarning) so every attempt instantly times out' }, async () => {
-  const ai = createAi({
-    apiKey: 'sk-test', retries: 0, timeoutMs: Infinity, totalTimeoutMs: Infinity,
-    fetchImpl: () => new Promise(() => {}),
-  });
-  const p = ai.respond({ model: 'm', input: 'x' }).then(() => 'resolved', (e) => e.code);
-  const r = await Promise.race([p, sleep(400).then(() => 'still-waiting')]);
-  assert.equal(r, 'still-waiting'); // with no timeout the hanging fetch simply has not answered yet
+  // Deterministic (no wall-clock race): fake timers control every timeout
+  // the client can schedule, and the fetch hangs forever. Flush microtasks
+  // only, then advance the fake clock far past any real budget — with
+  // timeouts correctly disabled nothing can fire, so the hanging fetch
+  // simply has not answered. (Previously: Promise.race vs sleep(400),
+  // which flaked yielding 'timeout' under CPU load.)
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    const ai = createAi({
+      apiKey: 'sk-test', retries: 0, timeoutMs: Infinity, totalTimeoutMs: Infinity,
+      fetchImpl: () => new Promise(() => {}),
+    });
+    let settled = null;
+    void ai.respond({ model: 'm', input: 'x' }).then(() => { settled = 'resolved'; }, (e) => { settled = e.code; });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(settled, null, 'hanging fetch must not have answered yet');
+    mock.timers.tick(60_000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(settled, null, 'with no timeout configured a hanging fetch simply has not answered');
+  } finally { mock.timers.reset(); }
 });
 
 // ---------- #28 withTimeout cancellation semantics ----------
@@ -196,32 +209,37 @@ test('queue full on submit -> 503 busy and claim rolled back to topic_done (veri
   } finally { release?.(); await close(); }
 });
 test('step timeout: session -> error, late judge result does NOT overwrite with done (verified)', async () => {
-  let lateDone = false;
+  // Controllable gate instead of sleep(300)+sleep(450) wall-clock waits:
+  // the judge completes exactly when released, whenever that is.
+  let lateDone = false; let release; const gateP = new Promise((r) => { release = r; });
   const { app, close } = await start({
-    judgeResult: async () => { await sleep(300); lateDone = true; return judgeOk(); },
+    judgeResult: async () => { await gateP; lateDone = true; return judgeOk(); },
   }, { stepTimeoutMs: 60, jobTimeoutMs: 5000 });
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
     const err = await pollUntil(app, id, (b) => b.status === 'error' || b.status === 'done', 4000);
     assert.equal(err.status, 'error');
-    await sleep(450);
+    assert.equal(lateDone, false, 'judge still gated at timeout');
+    release();
+    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
     assert.equal(lateDone, true, 'underlying judge kept running after the timeout (background work)')
     assert.equal((await poll(app, id)).body.status, 'error', 'late result must not publish over error');
-  } finally { await close(); }
+  } finally { release?.(); await close(); }
 });
 test('R2-04 step timeout should cancel/abandon background work, not just free the queue slot', { todo: 'R2-04 withTimeout is Promise.race only; no AbortSignal is passed to extract/transcribe/judge, so timed-out AI work continues (cost + overshoot past JOB_CONCURRENCY) and late file writes can resurrect deleted temp files' }, async () => {
-  let lateDone = false;
+  let lateDone = false; let release; const gateP = new Promise((r) => { release = r; });
   const { app, close } = await start({
-    judgeResult: async () => { await sleep(300); lateDone = true; return judgeOk(); },
+    judgeResult: async () => { await gateP; lateDone = true; return judgeOk(); },
   }, { stepTimeoutMs: 60, jobTimeoutMs: 5000 });
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
     await pollUntil(app, id, (b) => b.status === 'error', 4000);
-    await sleep(450); // past the abandoned judge's 300ms completion
+    release(); // let the abandoned judge run to completion, whenever that is
+    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
     assert.equal(lateDone, false, 'timed-out step should have been cancelled');
-  } finally { await close(); }
+  } finally { release?.(); await close(); }
 });
 
 // ---------- #28 processing-session lifecycle ----------

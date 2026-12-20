@@ -14,7 +14,9 @@ const safe = (v, dflt) => (typeof v === 'string' && SAFE_TOKEN.test(v) ? v : dfl
  * sent before any byte). Never throws for TTS failures; throws only on
  * programmer errors (missing tts/res).
  */
-export async function streamSpeak(req, res, tts, text, { onFirstByte } = {}) {
+const KINDS = new Set(['greeting', 'topic_reply', 'verdict']);
+export async function streamSpeak(req, res, tts, text, { onFirstByte, kind } = {}) {
+  const kindLabel = KINDS.has(kind) ? kind : null;
   if (!tts || typeof tts.synthesizeStream !== 'function') throw new TypeError('streamSpeak requires tts.synthesizeStream');
   if (!res || typeof res.write !== 'function') throw new TypeError('streamSpeak requires res');
   const started = Date.now();
@@ -79,6 +81,7 @@ export async function streamSpeak(req, res, tts, text, { onFirstByte } = {}) {
       }
       res.writeHead(200, headers);
       record('tts_first_byte_ms', firstByteMs);
+      if (kindLabel) record(`tts_ttfb_${kindLabel}_ms`, firstByteMs);
       onFirstByte?.(firstByteMs, m);
     }
     flushedAny = true;
@@ -130,6 +133,7 @@ export async function streamSpeak(req, res, tts, text, { onFirstByte } = {}) {
     }
     if (!flushedAny) { sendUnavailable(); return true; }
     record('tts_total_ms', Date.now() - started);
+    if (kindLabel) record(`tts_total_${kindLabel}_ms`, Date.now() - started);
     try { res.end(); } catch { /* ignore */ }
     return true;
   } catch {

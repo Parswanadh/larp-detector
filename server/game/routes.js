@@ -11,6 +11,8 @@ import { extractTopicAndReply, fallbackGreeting, generateGreeting, generateRevie
 import { createGreetingPool } from '../voice/greeting-pool.js';
 import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
 import { createTts } from '../voice/tts.js';
+import { streamSpeak } from '../voice/speak-handler.js';
+import { record as recordLatency, latencySnapshot } from '../voice/metrics.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
 import { RateLimiter, clientIp } from './limits.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
@@ -148,6 +150,20 @@ export function createGameHandler(opts={}) {
     throw Object.assign(new Error('tts_unavailable'), { code: 'tts_unavailable', status: 503 });
   };
   const evictTtsText = (text) => { try { resolveTts()?.evictText?.(text); } catch {} };
+  // Fire-and-forget pre-synthesis: warm the STREAM cache when the provider
+  // supports streaming (so the first `speak` is a cache-hit stream), else the
+  // legacy buffered cache. Never throws into the request/job path.
+  const warmSpeech = (text) => {
+    try {
+      const tts = resolveTts();
+      if (tts && typeof tts.synthesizeStream === 'function') {
+        (async () => { for await (const _c of tts.synthesizeStream(text)) { /* drain to cache */ } })().catch(() => {});
+      } else {
+        synthesizeSpeech(text).catch(() => {});
+      }
+    } catch {}
+  };
+  const submitTimes = new Map(); // sessionId -> claim ts (queue + time-to-result metrics; ids never labelled)
   // --- greeting pool (background pre-generation; GREETING_POOL_SIZE=0 ⇒ legacy inline generation) ---
   // onWarm uses the existing TTS synthesize() cache-warming path (no tts*.js edits):
   // pooled lines are pre-synthesised as they are generated, so speak {kind:'greeting'}
@@ -162,7 +178,7 @@ export function createGameHandler(opts={}) {
     generateGreeting: linesImpl.generateGreeting,
     ai,
     getModels: () => resolveModels(deps.models || opts.models),
-    onWarm: (text) => { synthesizeSpeech(text).catch(() => {}); },
+    onWarm: (text) => { warmSpeech(text); },
   });
   const greetingPoolEnabled = greetingPool.enabled !== false && Number(greetingPool.size ?? greetingPool.target ?? 0) > 0;
   const poolTake = (scenario) => {
@@ -332,6 +348,7 @@ export function createGameHandler(opts={}) {
   async function runSubmitJob(sessionId) {
     const row0=getSessionRow(sessionId); if(!row0) return;
     const t0=Date.now(); let timings={extract:0,transcribe:0,claims:0,rules:0,total:0};
+    { const _st = submitTimes.get(sessionId); if (_st != null) recordLatency('judge_queue_ms', t0 - _st); }
     let rawPath=row0.larp_clip_path; let extractedPath=null;
     jobStage.set(sessionId,'transcribing');
     const checkJobDeadline = () => { if (jobTimeoutMs && Date.now()-t0 > jobTimeoutMs) { const e=new Error('job timed out'); e.code='timeout'; e.status=504; throw e; } };
@@ -377,6 +394,9 @@ export function createGameHandler(opts={}) {
       timings.rules = judged?.timings_ms?.rules ?? judgeMs;
       timings.total = Date.now()-t0;
       if(judged?.timings_ms) timings={...timings, ...judged.timings_ms, extract:timings.extract, transcribe:timings.transcribe, total: timings.total};
+      recordLatency('judge_transcribe_ms', timings.transcribe);
+      recordLatency('judge_judge_ms', judgeMs);
+      recordLatency('judge_total_ms', timings.total);
       const bluff = Number(judged?.bluff_score ?? 100);
       const verdict = judged?.verdict || 'suspicious';
       const injection = judged?.injection || {detected:false,matches:[]};
@@ -434,10 +454,12 @@ export function createGameHandler(opts={}) {
         upsertSessionLine(db, sessionId, 'verdict', review_line);
         db.prepare("UPDATE sessions SET status='done', error_message=NULL, larp_clip_path=NULL, updated_at=? WHERE id=?").run(nowIso(),sessionId);
       });
-      synthesizeSpeech(review_line).catch(() => {});
+      { const _st = submitTimes.get(sessionId); if (_st != null) { recordLatency('time_to_result_ms', Date.now() - _st); submitTimes.delete(sessionId); } }
+      warmSpeech(review_line);
     } catch(err) {
       try{ db.prepare("UPDATE sessions SET status='error', error_message=?, larp_clip_path=NULL, updated_at=? WHERE id=?").run(GENERIC_ERROR, nowIso(), sessionId); }catch{}
     } finally {
+      submitTimes.delete(sessionId);
       jobStage.delete(sessionId);
       if(rawPath) try{await removeFile(rawPath);}catch{}
       if(extractedPath && extractedPath!==rawPath) try{await removeFile(extractedPath);}catch{}
@@ -508,7 +530,7 @@ export function createGameHandler(opts={}) {
     const rest=parts.slice(1);
     const isPublicPath = (rest[0]==='scenarios'&&rest[1]==='random') || rest[0]==='sessions' || (rest[0]==='health'&&rest.length===1);
     // OPTIONS preflight for game paths
-    if(method==='OPTIONS' && (isPublicPath || ['settings','scenarios','reports'].includes(rest[0]))){
+    if(method==='OPTIONS' && (isPublicPath || ['settings','scenarios','reports','admin'].includes(rest[0]))){
       setCors(req,res,isPublicPath); res.writeHead(204); res.end(); return true;
     }
     // health (no auth, not rate limited)
@@ -532,6 +554,7 @@ export function createGameHandler(opts={}) {
       const isResultPoll = method==='GET' && rest.length===3 && rest[2]==='result';
       const rl=(isResultPoll ? pollLimiter : limiter).check(clientIp(req)); if(!rl.ok){ res.setHeader('Retry-After',String(rl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
       if(rest.length===1 && method==='POST'){
+        const _tCreate0=Date.now();
         const body=await readJsonOptional(req);
         for(const k of Object.keys(body)) if(k!=='scenario_id') throw bad([{field:k,message:'unknown field'}]);
         let scenario;
@@ -566,7 +589,8 @@ export function createGameHandler(opts={}) {
         try { upsertSessionLine(db, id, 'greeting', greeting); } catch {}
         // Pre-synthesise greeting audio (fire-and-forget; pooled lines are
         // already cache-warmed by the pool's onWarm hook, so this is a hit).
-        synthesizeSpeech(greeting).catch(() => {});
+        warmSpeech(greeting);
+        recordLatency('session_create_ms', Date.now() - _tCreate0);
         return sendJson(res, 201, { session_id: id, scenario_id: scenario.id, expires_at: exp, greeting });
       }
       if(rest.length===2 && method==='DELETE'){
@@ -628,7 +652,8 @@ export function createGameHandler(opts={}) {
             db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId, 'topic', topic);
             upsertSessionLine(db, sessionId, 'topic_reply', bouncer_line);
           });
-          synthesizeSpeech(bouncer_line).catch(() => {});
+          warmSpeech(bouncer_line);
+          recordLatency('topic_total_ms', Date.now() - t0);
           res.setHeader('Server-Timing', serverTiming([['extract', 0], ['stt', 0], ['llm', 0], ['total', Date.now() - t0]]));
           return sendJson(res, 200, { topic, bouncer_line });
         }
@@ -702,7 +727,11 @@ export function createGameHandler(opts={}) {
             upsertSessionLine(db, sessionId, 'topic_reply', bouncer_line);
           });
           // Pre-synthesise the reply in the background (cache hit on first speak).
-          synthesizeSpeech(bouncer_line).catch(() => {});
+          warmSpeech(bouncer_line);
+          recordLatency('topic_stt_ms', dStt);
+          recordLatency('topic_llm_ms', dLlm);
+          recordLatency('topic_extract_ms', dExtract);
+          recordLatency('topic_total_ms', Date.now() - tTopic0);
           res.setHeader('Server-Timing', serverTiming([['extract',dExtract],['stt',dStt],['llm',dLlm],['total',Date.now()-tTopic0]]));
           return sendJson(res,200,{topic,bouncer_line});
         } catch(e) {
@@ -744,7 +773,9 @@ export function createGameHandler(opts={}) {
           throw new ApiError(409,'already_submitted','Session already submitted');
         }
         let accepted=false;
+        submitTimes.set(sessionId, Date.now());
         try{ ({accepted}=queue.tryEnqueue(sessionId)); }catch{ accepted=false; }
+        if(!accepted) submitTimes.delete(sessionId);
         if(!accepted){
           // Queue full or closed (CR-09): clean up and restore topic_done so the player can retry.
           const removeFile=await resolver.resolve('removeFile').catch(()=>removeFileLocal);
@@ -800,17 +831,30 @@ export function createGameHandler(opts={}) {
         if(!['greeting','topic_reply','verdict'].includes(body.kind)) throw bad([{field:'kind',message:"must be one of 'greeting','topic_reply','verdict'"}]);
         const text=getSessionLine(db, sessionId, body.kind);
         if(!text) throw notFound('No such line for this session');
-        let audio;
+        const tts = resolveTts();
+        if (tts && typeof tts.synthesizeStream === 'function') {
+          await streamSpeak(req, res, tts, text, { kind: body.kind });
+          return true;
+        }
+        let audio; const _tSpeak0=Date.now();
         try { audio=await synthesizeSpeech(text); }
         catch { throw new ApiError(503,'tts_unavailable','Speech unavailable — use the text line'); }
         if(!audio || !audio.length) throw new ApiError(503,'tts_unavailable','Speech unavailable — use the text line');
         const buf=Buffer.isBuffer(audio)?audio:Buffer.from(audio);
+        recordLatency(`tts_ttfb_${body.kind}_ms`, Date.now() - _tSpeak0);
+        recordLatency('tts_first_byte_ms', Date.now() - _tSpeak0);
         res.setHeader('Cache-Control','no-store');
         res.setHeader('Content-Type','audio/mpeg');
         res.setHeader('Content-Length', String(buf.length));
         res.writeHead(200); res.end(buf); return true;
       }
       throw notFound();
+    }
+    // admin latency (rolling, bounded; Bearer like other admin routes)
+    if(rest[0]==='admin' && rest[1]==='latency' && rest.length===2 && method==='GET'){
+      setCors(req,res,false);
+      if(!isAuthorized(req,adminToken)){ await discardBody(req).catch(()=>{}); throw unauthorized(); }
+      return sendJson(res,200,latencySnapshot());
     }
     // admin routes
     if(['settings','scenarios','reports'].includes(rest[0])){

@@ -1,5 +1,13 @@
 # WIRING — integrator patches (files owned by other agents)
 
+> **APPLIED 2026-12-20 by `voice-wire`** (branch `feat/voice-wire`): §1 streaming `speak` via
+> `streamSpeak` + stream-cache warming at all pre-synthesis sites, §2 rolling latency metrics
+> (extended: `GET /api/admin/latency` → `{window, steps:{<step>:{n,p50,p90,max}}}` with
+> session/topic/judge/time-to-result steps recorded in `routes.js`; legacy `snapshot()` shape
+> kept in `metrics.js`), §3 fake-backend stream-player static + expose headers, §4 env documented
+> in `docs/DEPLOY.md` (`TTS_PROVIDER` unset ⇒ `auto` only when a Sarvam key is configured).
+> Kept below verbatim for provenance.
+
 `server/game/routes.js` is owned by `rt-server` in this wave. The streaming
 speak path needs only the small patch below. `server/voice/speak-handler.js`
 is complete and tested; nothing in it imports game code.
