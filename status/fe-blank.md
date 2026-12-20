@@ -23,7 +23,8 @@ ship `qa/visual/run.mjs` + `docs/frontend/VISUAL-QA.md` from our repo.
   real mic, so encounter/verdict were not reached headlessly.
 
 ## In progress
-- None. PR opening.
+- None. PR: https://github.com/Parswanadh/larp-detector/pull/45 (this repo,
+  commit `ee5a732` + this status line).
 
 ## Decisions (and why)
 - Probe-then-mount + boundary + lite fallback: a missing WebGL context must
