@@ -18,6 +18,18 @@ const goodScenario = () => ({
   script: { intro: 'Halt.', ask_topic: "What's your topic?", start_larp: 'Start LARPing about {topic}.', thinking: 'Hmm.', judging_lines: ['One…', 'Two…'] },
   templates: Object.fromEntries(TEMPLATE_BANDS.map((b) => [b, [`Line about {topic} for ${b}`]])),
 });
+test('validateScenario mirrors server character_card rules (found by real-server QA)', () => {
+  const partial = goodScenario(); partial.character_card = { name: 'Only a name', invitation: '', reason: '', facts: [] };
+  const errs = validateScenario(partial).map((e) => e.field);
+  assert.ok(errs.includes('character_card.invitation'), errs.join(','));
+  assert.ok(errs.includes('character_card.reason'), errs.join(','));
+  assert.ok(errs.includes('character_card.facts'), errs.join(','));
+  assert.ok(!errs.includes('character_card.name'), errs.join(','));
+  const goodCc = goodScenario(); goodCc.character_card = { name: 'Ada', invitation: 'Come in', reason: 'You were invited', facts: ['likes tea'] };
+  assert.deepEqual(validateScenario(goodCc), []);
+  const tooMany = goodScenario(); tooMany.character_card = { name: 'Ada', invitation: 'Come in', reason: 'Invited', facts: Array(11).fill('x') };
+  assert.ok(validateScenario(tooMany).some((e) => e.field === 'character_card.facts'));
+});
 test('validateScenario accepts good, rejects missing {topic} and band counts', () => {
   assert.deepEqual(validateScenario(goodScenario()), []);
   const bad = goodScenario(); bad.script.start_larp = 'Start LARPing.';
