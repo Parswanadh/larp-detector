@@ -1,6 +1,6 @@
 # status/integrator.md — integrator ledger (read this first after any compaction)
 
-Last updated: 2026-12-20 ~16:06 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
+Last updated: 2026-12-20 ~16:09 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
 
 ## Goal
 Hackathon backend for the frontend team's game **"Bluff Your Way In"** (`context_revised.md` rev 2): scripted nightclub bouncer asks the player's topic → player answers (clip 1) → "start LARPing about {topic}" → player LARPs (clip 2) → backend judges (transcribe → claim verifier ‖ rubric scorer → server decides) → `granted|denied` + fixed-template review line. Admin dashboard edits the rubric (rules/weights), scenarios, access threshold, and views reports. Repo: https://github.com/Parswanadh/larp-detector (public). Local checkout `/home/parshu/projects/larp` (main). Worktrees in `/home/parshu/projects/larp-wt/<agent>`.
@@ -40,3 +40,12 @@ Hackathon backend for the frontend team's game **"Bluff Your Way In"** (`context
 
 ## Agent roster (all branches merged except as noted)
 ai-client, media, claims, scoring, game, content, admin-ui2, mock-docs, e2e, ops — all done and merged. Status files: `status/<agent>.md` (each has Goal/Done/Decisions/Requests/Next).
+
+
+## UPDATE 16:09 — merged/perf/tunnel
+- All 13 PRs merged (#13 = OpenAPI 3.1 `contracts/openapi.yaml` + conformance test, drift list in `status/openapi.md`). `npm test` = **277 pass / 0 fail** (now includes `contracts/*.test.mjs`, `ops/*.test.mjs`).
+- Judge perf: rules call now `reasoning_effort:low` + "be concise" limits (25-word reasoning, 12-word why-not, 1 quote); claims rationale ≤20 words. Result: judge ≈ 9–12 s typical (was 11–39 s), same verdicts (bluffer ~78 denied, expert ~27 granted). Experiment `claims extraction effort 'none'` REJECTED: it missed the "100% accuracy" claims and produced false contradictions → keep `low` (env `CLAIMS_EXTRACT_EFFORT`, `RULES_REASONING_EFFORT` override).
+- Production-style local run: `.env` (git-ignored, 600) + `secrets/admin_token` (git-ignored, 600, strong random 40 chars; **the admin token lives ONLY there**) ; started with `nohup env -u OPENAI_API_KEY bash ops/start.sh` (supervisor; logs `data/logs/server.log`; stop `bash ops/stop.sh`). DB `data/larp.sqlite`.
+- **INCIDENT (disclose to user, done once already in chat):** first quick tunnel attempt (16:06–16:07) loaded `~/.cloudflared/config.yml` + creds of the user's existing NAMED tunnel `44ff38e3…` (hostname `nod.parswanadh.dev` → 127.0.0.1:4310) and registered as an extra connector with `--url http://127.0.0.1:8787` → public trycloudflare URL returned 404 and some requests to nod.parswanadh.dev could have been routed to our server for ~1–2 min. Killed my process only (user's pids 10949 and 98498 untouched). FIX: `ops/tunnel-quick.sh` now runs `HOME=<tmpdir> cloudflared tunnel --config <empty> --url …` (verified: Settings line has no cred-file). Lesson: always check `ps`/`~/.cloudflared` before starting cloudflared; never reuse the user's tunnel credentials.
+- Current quick tunnel (random, changes each run): `https://updated-patients-colours-despite.trycloudflare.com` (supervised by `bash ops/tunnel-quick.sh`, pid in `/tmp/opencode/run/tunnel.pid`; log `data/logs/tunnel-quick.log`). Stop: kill that process only. Public e2e result: `/tmp/opencode/run/e2e-public.out`.
+- Remaining: check e2e-public result; Playwright the NEW admin tabs against the real server (pattern `/tmp/opencode/ui-test-real.mjs`; need token from `secrets/admin_token`); commit ops fix; PRD v0.3; final summary before 16:52:52. Tell the user: set `CORS_ORIGINS` to frontend origin; named tunnel + DNS for their domain is their step (`ops/tunnel-named.md`), and they already have a named tunnel config in `~/.cloudflared` for another project (nod.parswanadh.dev) — a new named tunnel for this app must use a NEW tunnel/credentials, not that one.

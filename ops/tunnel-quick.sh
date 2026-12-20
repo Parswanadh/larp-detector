@@ -43,7 +43,14 @@ Reminders before you share the URL:
   * The public URL changes every run. For a stable domain use ops/tunnel-named.md.
 EOF
 
-cloudflared tunnel --url "${URL}" > >(tee "${LOG_FILE}") 2>&1 &
+# ISOLATION (important): a quick tunnel must NOT read ~/.cloudflared. If that folder holds a
+# config.yml/credentials for a NAMED tunnel, cloudflared silently loads them and the quick tunnel
+# joins that named tunnel as an extra connector (misrouting that tunnel's traffic, and no public
+# trycloudflare URL works). Run with a throwaway HOME and an explicit empty config instead.
+ISO_HOME="$(mktemp -d)"
+trap 'rm -rf "${ISO_HOME}"' EXIT
+: > "${ISO_HOME}/empty-config.yml"
+HOME="${ISO_HOME}" cloudflared tunnel --config "${ISO_HOME}/empty-config.yml" --url "${URL}" > >(tee "${LOG_FILE}") 2>&1 &
 CF_PID=$!
 trap 'kill "${CF_PID}" 2>/dev/null || true' TERM INT EXIT
 
