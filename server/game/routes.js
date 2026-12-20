@@ -6,7 +6,7 @@ import { isAuthorized } from '../auth.js';
 import { ApiError, discardBody, notFound, sendJson, unauthorized, validationFailed } from '../rules/http.js';
 import { slugify } from '../rules/validate.js';
 import { transaction, nowIso } from '../db.js';
-import { getRealtimeMintCount, getScenario, getSessionLine, getThreshold, publicScenario, releaseRealtimeMint, reserveRealtimeMint, rowToScenario, sessionLineTexts, setThreshold, upsertSessionLine } from './db.js';
+import { getRealtimeMintCount, getScenario, getSessionLine, getThreshold, getVerdictSnapshot, publicScenario, releaseRealtimeMint, reserveRealtimeMint, rowToScenario, sessionLineTexts, setThreshold, snapshotVerdictInputs, upsertSessionLine } from './db.js';
 import { extractTopicAndReply, fallbackGreeting, generateGreeting, generateReviewLines } from '../voice/lines.js';
 import { createGreetingPool } from '../voice/greeting-pool.js';
 import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
@@ -15,7 +15,8 @@ import { streamSpeak } from '../voice/speak-handler.js';
 import { record as recordLatency, latencySnapshot, recordFactcheck } from '../voice/metrics.js';
 import { createFactcheckTracker, runFactcheck, FACTCHECK_DEFAULT_TIMEOUT_MS } from '../voice/factcheck.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
-import { RateLimiter, clientIp } from './limits.js';
+import { RateLimiter, clientIp, createAuthFailureLimiter } from './limits.js';
+import { sanitizeSpokenTopic, containsForbiddenCueText } from '../voice/cue-sanitize.js';
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
   extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, reviewLineFacts, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 import { pickBand } from '../scoring/decide.js';
@@ -267,6 +268,7 @@ export function createGameHandler(opts={}) {
   // starve other routes. Default 40/min/IP (FACTCHECK_RATE_LIMIT env).
   const factcheckLimiter = new RateLimiter(opts.factcheckRateLimit || { limit: opts.factcheckLimit ?? (Number(process.env.FACTCHECK_RATE_LIMIT)||40), windowMs: 60_000 });
   factcheckLimiter.start(opts.rateLimitPruneMs || 60000);
+  const authFailureLimiter = opts.authFailureLimiter || createAuthFailureLimiter();
   const factcheckTracker = opts.factcheckTracker || deps.factcheckTracker || createFactcheckTracker({
     now: opts.factcheckNow || deps.factcheckNow,
   });
@@ -280,6 +282,32 @@ export function createGameHandler(opts={}) {
     return rl;
   };
   const aiConfigured = () => ai!=null;
+  // SV-01/R3: admin auth-failure throttle (defect-fix helper): lock-check first,
+  // record failure (10th locks 5 min -> 429 here), success resets.
+  async function adminGate(req,res){
+    const ip=clientIp(req);
+    const lock=authFailureLimiter.check(ip);
+    if(!lock.ok){ res.setHeader('Retry-After',String(lock.retryAfter)); await discardBody(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many failed attempts'); }
+    if(!isAuthorized(req,adminToken)){
+      const frl=authFailureLimiter.recordFailure(ip);
+      await discardBody(req).catch(()=>{});
+      if(!frl.ok){ res.setHeader('Retry-After',String(frl.retryAfter)); throw new ApiError(429,'rate_limited','Too many failed attempts'); }
+      throw unauthorized();
+    }
+    authFailureLimiter.reset(ip);
+  }
+  // SV-06: realtime mint freshness for JSON source:'realtime' topics.
+  const realtimeMintExpiry=new Map();
+  const realtimeTopicTtlMs = opts.realtimeTopicTtlMs ?? 600000;
+  function hasRecentRealtimeMint(sessionId){
+    const exp=realtimeMintExpiry.get(sessionId);
+    if(exp){ if(exp>Date.now()) return true; realtimeMintExpiry.delete(sessionId); }
+    try{
+      const row=db.prepare('SELECT count,updated_at FROM session_realtime_mints WHERE session_id=?').get(sessionId);
+      if(row && row.count>0){ const ts=Date.parse(row.updated_at); if(Number.isFinite(ts) && Date.now()-ts<=realtimeTopicTtlMs) return true; }
+    }catch{}
+    return false;
+  }
   const mediaRoot = mediaDir || process.env.MEDIA_DIR || resolve('data/media');
   // Media/store layers throw plain status+code errors (not ApiError); convert so
   // sendError preserves the contract code (413/415/422) instead of a generic 500,
@@ -312,16 +340,35 @@ export function createGameHandler(opts={}) {
     return null;
   };
 
-  const corsOriginFor=(req)=>{
-    if(!corsOrigins) return '*';
-    const list=String(corsOrigins).split(',').map(s=>s.trim()).filter(Boolean);
-    if(!list.length) return '*';
+  const CORS_SAME_ORIGIN_ONLY = '__same_origin_only__';
+  const sameHostOrigin=(req,origin)=>{
+    try{
+      const oh=new URL(origin).host.toLowerCase();
+      if(!oh) return false;
+      const xfh=String(req.headers['x-forwarded-host']||'').split(',')[0].trim().toLowerCase();
+      const host=String(req.headers.host||'').trim().toLowerCase();
+      return oh===xfh || oh===host;
+    }catch{ return false; }
+  };
+  const corsList = (!corsOrigins || corsOrigins===CORS_SAME_ORIGIN_ONLY) ? [] : String(corsOrigins).split(',').map(s=>s.trim()).filter(Boolean);
+  const originAllowed=(req)=>{
     const o=req.headers.origin;
-    if(o && list.includes(o)) return o;
-    return list[0];
+    if(!o) return true;
+    if(corsOrigins===CORS_SAME_ORIGIN_ONLY) return sameHostOrigin(req,o);
+    if(!corsList.length) return true;
+    return corsList.includes(o) || sameHostOrigin(req,o);
+  };
+  const corsOriginFor=(req)=>{
+    if(corsOrigins===CORS_SAME_ORIGIN_ONLY){ const o=req.headers.origin; return (o && sameHostOrigin(req,o)) ? o : ''; }
+    if(!corsOrigins) return '*';
+    if(!corsList.length) return '*';
+    const o=req.headers.origin;
+    if(o) return originAllowed(req) ? o : '';
+    return corsList[0];
   };
   const setCors=(req,res,publicRoute=true)=>{
-    res.setHeader('Access-Control-Allow-Origin', corsOriginFor(req));
+    const _acao=corsOriginFor(req);
+    if(_acao) res.setHeader('Access-Control-Allow-Origin', _acao);
     res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', publicRoute?'Content-Type':'Content-Type, Authorization');
     res.setHeader('Vary','Origin');
@@ -408,8 +455,9 @@ export function createGameHandler(opts={}) {
       const judgeEncounter = await resolver.resolve('judgeEncounter');
       const models = await resolveModels(deps.models || opts.models);
       const row=getSessionRow(sessionId); if(!row) return;
-      const scenario=getScenario(db,row.scenario_id);
-      const threshold=getThreshold(db);
+      const snap=getVerdictSnapshot(db,sessionId);
+      const scenario=snap?.templates ? {...getScenario(db,row.scenario_id), templates:snap.templates} : getScenario(db,row.scenario_id);
+      const threshold=snap?.threshold ?? getThreshold(db);
       await mkdir(mediaRoot,{recursive:true,mode:0o700});
       extractedPath = join(mediaRoot, `${randomBytes(8).toString('hex')}.ogg`);
       let te=Date.now();
@@ -598,6 +646,10 @@ export function createGameHandler(opts={}) {
     const parts=pathname.split('/').filter(Boolean).map(decodeSeg); // ['api',...]
     const rest=parts.slice(1);
     const isPublicPath = (rest[0]==='scenarios'&&rest[1]==='random') || rest[0]==='sessions' || (rest[0]==='health'&&rest.length===1);
+    // SV-02/R4: with CORS_ORIGINS (or same-origin sentinel) set, reject state-changing browser requests from foreign Origins. No Origin (non-browser) passes.
+    if(['POST','PUT','DELETE'].includes(method) && (corsList.length || corsOrigins===CORS_SAME_ORIGIN_ONLY) && ['sessions','settings','scenarios','reports','admin'].includes(rest[0]) && req.headers.origin && !originAllowed(req)){
+      setCors(req,res,isPublicPath); await drainRaw(req).catch(()=>{}); throw new ApiError(403,'origin_not_allowed','Origin not allowed');
+    }
     // OPTIONS preflight for game paths
     if(method==='OPTIONS' && (isPublicPath || ['settings','scenarios','reports','admin'].includes(rest[0]))){
       setCors(req,res,isPublicPath); res.writeHead(204); res.end(); return true;
@@ -712,11 +764,14 @@ export function createGameHandler(opts={}) {
           if (typeof body.topic !== 'string') throw bad([{ field: 'topic', message: 'must be a string' }]);
           if ([...body.topic].length > 200) throw bad([{ field: 'topic', message: 'must be at most 200 characters' }]);
           if (body.source !== undefined && body.source !== 'realtime') throw bad([{ field: 'source', message: "must be 'realtime'" }]);
+          if (body.source === 'realtime' && !hasRecentRealtimeMint(sessionId)) throw bad([{ field: 'source', message: 'realtime session not started' }]);
           const topic = sanitizeTopicLocal(body.topic);
           if (!topic) throw bad([{ field: 'topic', message: 'must contain at least one letter or digit' }]);
           const scenario = getScenario(db, row.scenario_id);
           const startLarp = scenario?.script?.start_larp || 'Alright, start LARPing about {topic}. Convince me.';
-          const bouncer_line = startLarp.split('{topic}').join(topic).replace(/\s+/g, ' ').trim().slice(0, 240);
+          const spokenTopic = sanitizeSpokenTopic(topic, { max: 80 });
+          const bouncer_line = startLarp.split('{topic}').join(spokenTopic).replace(/\s+/g, ' ').trim().slice(0, 240);
+          if (req.aborted || res.writableEnded || req.socket?.destroyed) return true; // CR-10/R2: client gone — do not commit
           transaction(db, () => {
             const upd = db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=? AND status IN ('created','topic_done')").run(topic, nowIso(), sessionId);
             if (upd.changes === 0) throw new ApiError(409, 'already_submitted', 'Session already submitted');
@@ -787,8 +842,10 @@ export function createGameHandler(opts={}) {
           if(!topic) throw new ApiError(422,'no_speech','No intelligible speech detected');
           const scenario=getScenario(db,row.scenario_id);
           const startLarp=scenario?.script?.start_larp||'Alright, start LARPing about {topic}. Convince me.';
-          const templateLine=startLarp.split('{topic}').join(topic).replace(/\s+/g,' ').trim().slice(0,240);
-          const bouncer_line = extracted?.bouncer_line || templateLine;
+          const spokenTopic = sanitizeSpokenTopic(topic, { max: 80 });
+          const templateLine=startLarp.split('{topic}').join(spokenTopic).replace(/\s+/g,' ').trim().slice(0,240);
+          const bouncer_line = (extracted?.bouncer_line && !containsForbiddenCueText(extracted.bouncer_line)) ? extracted.bouncer_line : templateLine;
+          if (req.aborted || res.writableEnded || req.socket?.destroyed) return true; // CR-10/R2: client gone — do not commit
           // CR-04: commit only if the session is still created/topic_done — a
           // topic landing after submit must never rewind processing/done/error.
           transaction(db,()=>{
@@ -826,6 +883,7 @@ export function createGameHandler(opts={}) {
         const claimExp=new Date(Date.now()+sessionTtlMs).toISOString();
         const claim=db.prepare("UPDATE sessions SET status='processing', expires_at=?, updated_at=? WHERE id=? AND status='topic_done'").run(claimExp,nowIso(),sessionId);
         if(claim.changes===0){ await drainRaw(req).catch(()=>{}); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        try{ snapshotVerdictInputs(db, sessionId); }catch{} // CR-14/R1: freeze threshold+templates+rubric_version at submit
         const rollbackClaim=()=>{ try{ db.prepare("UPDATE sessions SET status='topic_done', larp_clip_path=NULL, updated_at=? WHERE id=? AND status='processing'").run(nowIso(),sessionId); }catch{} };
         let saved;
         try{ const saveBody=await resolver.resolve('saveBody'); saved=await saveBody(req,{dir:mediaRoot,maxBytes:maxClipBytes,allowedTypes:ALLOWED_MIME}); }
@@ -880,6 +938,8 @@ export function createGameHandler(opts={}) {
         if(typeof value !== 'string' || !value.trim() || !Number.isFinite(Number(expires_at))){
           releaseRealtimeMint(db, sessionId); throw realtimeUnavailable();
         }
+        realtimeMintExpiry.set(sessionId, Math.min(Number(expires_at)*1000, Date.now()+realtimeTopicTtlMs));
+        if(realtimeMintExpiry.size>10000){ const oldest=realtimeMintExpiry.keys().next().value; if(oldest!==undefined) realtimeMintExpiry.delete(oldest); }
         res.setHeader('Cache-Control','no-store');
         return sendJson(res,200,{
           client_secret:{value, expires_at:Number(expires_at)},
@@ -955,13 +1015,13 @@ export function createGameHandler(opts={}) {
     // admin latency (rolling, bounded; Bearer like other admin routes)
     if(rest[0]==='admin' && rest[1]==='latency' && rest.length===2 && method==='GET'){
       setCors(req,res,false);
-      if(!isAuthorized(req,adminToken)){ await discardBody(req).catch(()=>{}); throw unauthorized(); }
+      await adminGate(req,res); // SV-01/R3 auth-failure throttle
       return sendJson(res,200,latencySnapshot());
     }
     // admin routes
     if(['settings','scenarios','reports'].includes(rest[0])){
       setCors(req,res,false);
-      if(!isAuthorized(req,adminToken)){ await discardBody(req).catch(()=>{}); throw unauthorized(); }
+      await adminGate(req,res); // SV-01/R3 auth-failure throttle
       if(rest[0]==='settings'&&rest.length===1){
         if(method==='GET') return sendJson(res,200,{access_threshold:getThreshold(db)});
         if(method==='PUT'){
@@ -1067,6 +1127,6 @@ export function createGameHandler(opts={}) {
     }
     return false;
   }
-  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter, greetingPool, factcheckLimiter, factcheckTracker};
+  return {handle, close, sweepNow, queue, limiter, expensiveLimiter, pollLimiter, greetingPool, factcheckLimiter, factcheckTracker, authFailureLimiter};
 }
 export { validateScenarioObject };

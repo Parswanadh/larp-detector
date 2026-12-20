@@ -10,10 +10,10 @@ for (let i = 0; i < 60; i++) {
   statuses.add(r.status);
   if (r.status !== 401) unexpected++;
 }
-check('[VULN?] admin brute force: 60 wrong tokens, never 429/locked out', statuses.size === 1 && statuses.has(401) && unexpected === 0,
+check('SV-01 fixed: admin brute force throttled (401s then 429 rate_limited)', statuses.has(401) && statuses.has(429),
   `statuses=${[...statuses].join(',')} (expected: 401s then 429 if throttled)`);
 const rOk = await api('GET', '/api/settings', { token: TOKEN });
-check('control: correct admin token still works after failures', rOk.status === 200, `status=${rOk.status}`);
+check('SV-01 fixed: correct token during lockout -> 429 (lockout applies before auth)', rOk.status === 429 && /rate_limited/.test(rOk.text), `status=${rOk.status} (restart server to clear the in-memory lockout for later PoCs)`);
 const rRules = await api('GET', '/api/rules', { token: 'wrong-token-rules' });
 check('rules API wrong token -> 401 (no oracle leak)', rRules.status === 401 && !/rules|rubric/i.test(rRules.text), `status=${rRules.status}`);
 
@@ -40,9 +40,9 @@ check('[VULN-if-loopback-reachable] rotated CF-Connecting-IP gives fresh bucket 
 
 // 3) CORS: foreign origin can drive public flows (cost burn from victim browsers).
 let pre = await raw('OPTIONS', '/api/sessions', { headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
-check('[VULN?] CORS preflight from evil origin gets ACAO *', pre.headers['access-control-allow-origin'] === '*', `acao=${pre.headers['access-control-allow-origin']} acah=${pre.headers['access-control-allow-headers']}`);
+check('SV-02 fixed (allowlist harness): CORS preflight from evil origin gets NO ACAO *', pre.headers['access-control-allow-origin'] !== '*', `acao=${pre.headers['access-control-allow-origin']} acah=${pre.headers['access-control-allow-headers']} (run harness with SV_CORS_ORIGINS=https://play.example)`);
 let simple = await fetch(new URL('/api/sessions', process.argv[2] || 'http://127.0.0.1:8821').href, {
   method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'text/plain' }, body: '{}',
 });
-check('[VULN?] simple-request (text/plain, no preflight) foreign-origin session create succeeds', simple.status === 201, `status=${simple.status}`);
+check('SV-02 fixed (allowlist harness): simple-request foreign-origin session create -> 403 origin_not_allowed', simple.status === 403, `status=${simple.status}`);
 summary('costs');

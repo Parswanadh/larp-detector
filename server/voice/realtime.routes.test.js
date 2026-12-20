@@ -24,6 +24,11 @@ describe('realtime routes (fakes, offline)', () => {
     assert.equal(r.status, 201, r.text);
     return r.json.session_id;
   };
+  const mint = async (id) => {
+    const r = await post(`/api/sessions/${id}/realtime`, { body: {} });
+    assert.equal(r.status, 200, r.text);
+    return r;
+  };
   before(async () => {
     mediaDir = mkdtempSync(join(tmpdir(), 'larp-rt-media-'));
     dbDir = mkdtempSync(join(tmpdir(), 'larp-rt-db-'));
@@ -61,6 +66,7 @@ describe('realtime routes (fakes, offline)', () => {
     assert.equal(missing.status, 404);
     // Drive a session to done/error via JSON topic + submit, then mint must 409.
     const id = await newSession();
+    await mint(id);
     assert.equal((await post(`/api/sessions/${id}/topic`, { body: { topic: 'database indexes', source: 'realtime' } })).status, 200);
     const sub = await post(`/api/sessions/${id}/submit`, { raw: 'pitch pitch pitch', contentType: 'audio/webm' });
     assert.equal(sub.status, 202, sub.text);
@@ -83,12 +89,14 @@ describe('realtime routes (fakes, offline)', () => {
   test('JSON topic: sanitised, instant shape, submit works; no STT calls', async () => {
     const id = await newSession();
     const beforeStt = fake.calls.transcribeClip.length;
+    await mint(id);
     const r = await post(`/api/sessions/${id}/topic`, { body: { topic: 'my topic is "database" <b>indexes</b> tricks!!!', source: 'realtime' } });
     assert.equal(r.status, 200, r.text);
     assert.ok(r.json.topic.length <= 60);
     assert.doesNotMatch(r.json.topic, /[<>"&]/);
     assert.match(r.json.topic, /database/);
-    assert.ok(r.json.bouncer_line.includes(r.json.topic));
+    assert.match(r.json.bouncer_line, /database/);
+    assert.doesNotMatch(r.json.bouncer_line, /[<>"\/]/);
     assert.equal(fake.calls.transcribeClip.length, beforeStt);
     assert.equal(fake.calls.extractAudio.length >= 0, true);
     const sub = await post(`/api/sessions/${id}/submit`, { raw: 'I know database indexes deeply, B-trees and all', contentType: 'audio/webm' });
@@ -106,6 +114,7 @@ describe('realtime routes (fakes, offline)', () => {
     const id = await newSession();
     const wrong = await post(`/api/sessions/${id}/topic`, { raw: JSON.stringify({ topic: 'database indexes' }), contentType: 'text/plain' });
     assert.equal(wrong.status, 415, wrong.text);
+    await mint(id);
     const first = await post(`/api/sessions/${id}/topic`, { body: { topic: 'database indexes', source: 'realtime' } });
     assert.equal(first.status, 200, first.text);
     const second = await post(`/api/sessions/${id}/topic`, { body: { topic: 'gardening', source: 'realtime' } });
@@ -114,6 +123,7 @@ describe('realtime routes (fakes, offline)', () => {
   });
   test('result done carries sanitised voice_cue from server decision only', async () => {
     const id = await newSession();
+    await mint(id);
     assert.equal((await post(`/api/sessions/${id}/topic`, { body: { topic: 'quantum computing', source: 'realtime' } })).status, 200);
     assert.equal((await post(`/api/sessions/${id}/submit`, { raw: 'expert quantum computing ten years deep experience', contentType: 'audio/webm' })).status, 202);
     let done;

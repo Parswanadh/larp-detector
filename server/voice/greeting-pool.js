@@ -103,8 +103,21 @@ export function createGreetingPool(opts = {}) {
   const random = typeof opts.random === 'function' ? opts.random : Math.random;
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const sleep = typeof opts.sleep === 'function' ? opts.sleep : defaultSleep;
-  const backoffBaseMs = positiveInt(opts.backoffBaseMs, 250);
-  const backoffMaxMs = Math.max(backoffBaseMs, positiveInt(opts.backoffMaxMs, 5000));
+  // SV-10: capped exponential backoff, min 5s -> max 5 min by default (env/opts tunable),
+  // plus a global failed-batch budget so a dead key/spend limit cannot hammer the API forever.
+  const backoffBaseMs = positiveInt(opts.backoffBaseMs ?? process.env.GREETING_POOL_BACKOFF_BASE_MS, 5000);
+  const backoffMaxMs = Math.max(backoffBaseMs, positiveInt(opts.backoffMaxMs ?? process.env.GREETING_POOL_BACKOFF_MAX_MS, 300000));
+  const maxFailedBatchesPerHour = positiveInt(opts.maxFailedBatchesPerHour ?? opts.failedBatchesPerHour ?? process.env.GREETING_POOL_MAX_FAILED_BATCHES_PER_HOUR, 20);
+  const FAILED_BATCH_WINDOW_MS = 3600000;
+  let failedBatchTimes = [];
+  function pruneFailedBatches(at){ failedBatchTimes = failedBatchTimes.filter((ts) => at - ts < FAILED_BATCH_WINDOW_MS); }
+  function failedBudgetState(at = now()){
+    pruneFailedBatches(at);
+    if (failedBatchTimes.length < maxFailedBatchesPerHour) return { exceeded: false, retryAfterMs: 0, count: failedBatchTimes.length };
+    const oldest = failedBatchTimes[0] ?? at;
+    return { exceeded: true, retryAfterMs: Math.max(0, oldest + FAILED_BATCH_WINDOW_MS - at), count: failedBatchTimes.length };
+  }
+  function recordFailedBatch(at = now()){ pruneFailedBatches(at); failedBatchTimes.push(at); }
   const logReady = opts.logger !== false;
 
   let closed = false;
@@ -232,6 +245,7 @@ export function createGreetingPool(opts = {}) {
     if (st.filling) return st.fillPromise;
     if (!hasInjectedGenerator && !ai?.respond) return; // nothing to generate with; requests use the template
     if (st.nextRetryAt && now() < st.nextRetryAt) { scheduleRetry(st); return; }
+    { const budget = failedBudgetState(); if (budget.exceeded) { st.nextRetryAt = now() + Math.max(1000, budget.retryAfterMs); scheduleRetry(st); return; } }
     st.filling = true;
     const epoch = st.epoch;
     const hash = st.hash;
@@ -261,8 +275,12 @@ export function createGreetingPool(opts = {}) {
         }
         if (!st.items.length) {
           st.failures++;
+          recordFailedBatch();
           st.nextRetryAt = now() + backoffDelay(st.failures);
           scheduleRetry(st);
+        } else {
+          st.failures = 0; // SV-10: backoff resets on success
+          st.nextRetryAt = 0;
         }
         return;
       }
@@ -289,6 +307,7 @@ export function createGreetingPool(opts = {}) {
             // Deterministic/repeating generator: stop this cycle, back off
             // (counted as a failure so retries space out exponentially).
             st.failures++;
+            recordFailedBatch();
             st.nextRetryAt = now() + backoffDelay(st.failures);
             break;
           }
@@ -297,6 +316,7 @@ export function createGreetingPool(opts = {}) {
         if (problem === 'failure') {
           consecutiveDuplicates = 0;
           st.failures++;
+          recordFailedBatch();
           st.nextRetryAt = now() + backoffDelay(st.failures);
           break; // one failure ends the cycle; the retry timer refills later
         }
@@ -384,7 +404,7 @@ export function createGreetingPool(opts = {}) {
         filling: st.filling,
       };
     }
-    return { enabled, size, target: size, concurrency, timeoutMs, batchTimeoutMs, closed, active, scenarios };
+    return { enabled, size, target: size, concurrency, timeoutMs, batchTimeoutMs, closed, active, scenarios, backoffBaseMs, backoffMaxMs, maxFailedBatchesPerHour, failedBatchesLastHour: failedBudgetState().count, failedBudgetExceeded: failedBudgetState().exceeded };
   }
 
   /** Test/script helper: copy of pooled lines for a scenario (does not consume). */

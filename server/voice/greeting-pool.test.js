@@ -201,6 +201,33 @@ describe('greeting pool (unit, fake generator)', () => {
     assert.deepEqual(new Set(warmed), new Set(pool.peek('velvet-rope')));
     pool.stop();
   });
+
+  test('SV-10: default backoff 5s->5min and failed-batch budget stops generation', async () => {
+    const dflt = createGreetingPool({ size: 1, logger: false, generateGreeting: async () => { throw new Error('x'); } });
+    assert.equal(dflt.inspect().backoffBaseMs, 5000);
+    assert.equal(dflt.inspect().backoffMaxMs, 300000);
+    dflt.stop();
+
+    let nowMs = 1_000_000;
+    let calls = 0;
+    const pool = createGreetingPool({
+      size: 2, logger: false, random: () => 0, now: () => nowMs,
+      backoffBaseMs: 5, backoffMaxMs: 50, maxFailedBatchesPerHour: 2,
+      generateGreeting: async () => { calls++; throw new Error('spend limit'); },
+    });
+    const s = scenario();
+    await pool.warmScenario(s);
+    assert.equal(calls, 1);
+    nowMs += 1000; // past the 5ms backoff
+    await pool.warmScenario(s);
+    assert.equal(calls, 2);
+    nowMs += 1000; // past backoff again, but failed-batch budget (2/hr) is exhausted
+    await pool.warmScenario(s);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls, 2, 'budget cap must stop further generation attempts');
+    assert.equal(pool.inspect().failedBatchesLastHour, 2);
+    pool.stop();
+  });
 });
 
 // ---------- integration through the real HTTP handler (fake ai/deps) ----------

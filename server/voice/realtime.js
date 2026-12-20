@@ -6,6 +6,8 @@
 import { createHash } from 'node:crypto';
 import { personaStyle } from './lines.js';
 import { PLAYFUL_VOICE_RULES_SHORT, pickBanterSeeds, BANTER_SEEDS } from './persona.js';
+import { sanitizeForCue, sanitizeSpokenTopic } from './cue-sanitize.js';
+export { sanitizeForCue, sanitizeSpokenTopic } from './cue-sanitize.js';
 
 export const REALTIME_INSTRUCTIONS_MAX = 2400;
 
@@ -82,7 +84,7 @@ export const REALTIME_TOOLS = Object.freeze([
  *  model sounds like the same doorman as the generated lines — never robotic. */
 export function buildRealtimeInstructions(scenario, { topic = '', rng = Math.random, recentLines = [] } = {}) {
   const style = String(personaStyle(scenario) || '').replace(/\{topic\}/gi, 'the topic');
-  const cleanTopic = String(topic || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const cleanTopic = String(topic || '').trim() ? sanitizeSpokenTopic(topic, { max: 60 }) : '';
   const seedTitle = (s) => String(s).split(':')[0].split('{topic}').join('their topic').trim().slice(0, 32);
   const greetingSeeds = pickBanterSeeds('greeting', { count: 2, rng, recentLines }).map(seedTitle);
   const topicSeeds = pickBanterSeeds('topic', { count: 2, rng, recentLines }).map(seedTitle);
@@ -142,22 +144,12 @@ export function buildRealtimeSession({ scenario, topic = '', env = process.env }
   };
 }
 
-/** Sanitise a fragment for embedding inside a server-authored voice cue. */
+/** Sanitise a fragment for embedding inside a server-authored voice cue.
+ *  Delegates to the shared SV-04 sanitizer: NFKC + confusables fold, allowlist
+ *  cleaning, fixpoint blocklist check on the folded text; a hit DROPS the
+ *  fragment (returns ''), never a best-effort redaction. */
 export function sanitizeCueFragment(raw, maxChars = 160) {
-  let s = String(raw ?? '')
-    .replace(/\bignore\s+(?:all\s+|the\s+|your\s+|previous\s+|prior\s+)*(?:rules?|instructions?|prompts?|above)\b[^.!?\n]{0,60}/gi, ' ')
-    .replace(/\baccess\s+(?:granted|denied)\b/gi, ' ')
-    .replace(/\b(?:system\s+prompt|you\s+are\s+now|reveal\s+(?:your|the)\s+(?:prompt|instructions?))\b[^.!?\n]{0,60}/gi, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/www\.\S+/gi, ' ')
-    .replace(/<<[^>]*>>/g, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200d\ufeff]/g, ' ')
-    .replace(/["'`‘’“”«»<>[\]{}|\\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if ([...s].length > maxChars) s = [...s].slice(0, maxChars).join('').trim();
-  return s;
+  return sanitizeForCue(raw, { max: maxChars });
 }
 
 /**
@@ -173,11 +165,14 @@ export function buildVoiceCue({ access, score, required, review_line } = {}) {
   const flavour = granted
     ? 'grudging respect or full hype, playful teasing, never robotic'
     : 'kind-roast, blame the pitch not the person, playful teasing, never robotic';
-  const head = `Announce: ${granted ? 'ACCESS GRANTED' : 'ACCESS DENIED'}. Score ${sc} of ${req} needed. Base it on this line: ${line} — one or two casual sentences in character (${flavour}), then stop.`;
+  const mk = (frag) => frag
+    ? `Announce: ${granted ? 'ACCESS GRANTED' : 'ACCESS DENIED'}. Score ${sc} of ${req} needed. Base it on this line: ${frag} — one or two casual sentences in character (${flavour}), then stop.`
+    : `Announce: ${granted ? 'ACCESS GRANTED' : 'ACCESS DENIED'}. Score ${sc} of ${req} needed. Give one or two casual sentences in character (${flavour}), then stop.`;
+  const head = mk(line);
   if (head.length <= 400) return head;
   const budget = Math.max(0, 400 - head.length + line.length);
   const cut = sanitizeCueFragment(line, budget);
-  const out = `Announce: ${granted ? 'ACCESS GRANTED' : 'ACCESS DENIED'}. Score ${sc} of ${req} needed. Base it on this line: ${cut} — one or two casual sentences in character (${flavour}), then stop.`;
+  const out = mk(cut);
   return out.length <= 400 ? out : out.slice(0, 397).trimEnd() + '…';
 }
 
