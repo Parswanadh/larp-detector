@@ -30,10 +30,32 @@ export const FAKE_SCENARIO = {
   },
 };
 
-function sendJson(res, status, obj) {
+function sendJson(res, status, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extraHeaders });
   res.end(body);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function timingHeader(parts) {
+  return Object.entries(parts).map(([k, v]) => `${k};dur=${Math.round(v)}`).join(', ');
+}
+// Tiny valid silent WAV (0.5 s, 8 kHz mono) returned by /speak: browsers play
+// it happily and instantly, which is exactly what offline UI tests need.
+export function tinyWavBytes() {
+  const rate = 8000, dur = 0.5, n = Math.floor(rate * dur);
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVE', 8);
+  buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24); buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+  buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+  return buf; // silence: samples stay 0
+}
+export const FAKE_GREETING = "Halt — wait up. I don't just let anyone in. What's your topic tonight?";
+export const FAKE_REQUIRED = 50; // access_threshold 50 -> required = 100 - 50 (voice-api.md)
+export function scoreFor(verdict) {
+  if (!verdict) return 0;
+  if (verdict.band === 'too_quiet') return 40; // insufficient_data is denied server-side
+  return Math.max(0, Math.min(100, 100 - Math.round(verdict.bluff_score || 0)));
 }
 function sendError(res, status, code, message) {
   sendJson(res, status, { error: code, message, details: [] });
@@ -99,13 +121,26 @@ const STATIC = {
   '/play/': ['index.html', 'text/html; charset=utf-8'],
   '/play/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/play/play.js': ['play.js', 'text/javascript; charset=utf-8'],
+  '/play/flow.js': ['flow.js', 'text/javascript; charset=utf-8'],
   '/play/play.css': ['play.css', 'text/css; charset=utf-8'],
 };
 
-export function createFakeBackend({ adminToken } = {}) {
+export function createFakeBackend({
+  adminToken,
+  ttsFail = false,
+  speakDelayMs,
+  topicDelayMs,
+  judgeDelayMs,
+} = {}) {
   const token = adminToken ?? process.env.ADMIN_TOKEN ?? '';
   const sessions = new Map();
   const reports = new Map();
+  const cfg = {
+    ttsFail: ttsFail || process.env.FAKE_TTS_FAIL === '1' || process.env.FAKE_SPEAK_FAIL === '1',
+    speakDelayMs: speakDelayMs ?? Number(process.env.FAKE_SPEAK_DELAY_MS || 0),
+    topicDelayMs: topicDelayMs ?? Number(process.env.FAKE_TOPIC_DELAY_MS || 0),
+    judgeDelayMs: judgeDelayMs ?? Number(process.env.FAKE_JUDGE_DELAY_MS || 0),
+  };
 
   async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
@@ -113,6 +148,7 @@ export function createFakeBackend({ adminToken } = {}) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Expose-Headers', 'Server-Timing, Retry-After');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
     try {
@@ -151,14 +187,18 @@ export function createFakeBackend({ adminToken } = {}) {
           try { scenarioId = JSON.parse(raw.toString('utf8')).scenario_id || scenarioId; } catch { /* ignore */ }
         }
         const id = newSessionId();
-        sessions.set(id, { id, scenario_id: scenarioId, state: 'created', topic: null, verdict: null, larpText: '' });
-        return sendJson(res, 201, {
-          session_id: id, scenario_id: scenarioId,
-          expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        sessions.set(id, {
+          id, scenario_id: scenarioId, state: 'created', topic: null, verdict: null, larpText: '',
+          greeting: FAKE_GREETING, topic_reply: null, verdict_line: null,
+          topicUpload: null, larpUpload: null, createdAt: Date.now(), readyAt: null,
         });
+        return sendJson(res, 201, {
+          session_id: id, scenario_id: scenarioId, greeting: FAKE_GREETING,
+          expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        }, { 'Server-Timing': timingHeader({ total: 4, session: 3 }) });
       }
 
-      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result)$/);
+      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result|speak)$/);
       const del = p.match(/^\/api\/sessions\/([^/]+)$/);
       if (del && req.method === 'DELETE') {
         sessions.delete(del[1]);
@@ -170,24 +210,51 @@ export function createFakeBackend({ adminToken } = {}) {
       const s = sessions.get(id);
       if (!s) return sendError(res, 404, 'not_found', 'Session not found');
 
+      if (action === 'speak' && req.method === 'POST') {
+        const raw = await readBody(req);
+        let kind = '';
+        try { kind = JSON.parse(raw.toString('utf8') || '{}').kind || ''; } catch { /* ignore */ }
+        const fail = cfg.ttsFail || url.searchParams.get('fail') === '1' || url.searchParams.get('tts_fail') === '1';
+        if (cfg.speakDelayMs) await sleep(cfg.speakDelayMs);
+        if (fail) return sendError(res, 503, 'tts_unavailable', 'Speech synthesis unavailable (fake)');
+        const line = kind === 'greeting' ? s.greeting
+          : kind === 'topic_reply' ? s.topic_reply
+            : kind === 'verdict' ? s.verdict_line : null;
+        if (!line) return sendError(res, 404, 'not_found', 'No line to speak yet');
+        const body = tinyWavBytes();
+        res.writeHead(200, {
+          'Content-Type': 'audio/wav', 'Cache-Control': 'no-store',
+          'Content-Length': body.length,
+          'Server-Timing': timingHeader({ tts: cfg.speakDelayMs || 6 }),
+        });
+        res.end(body);
+        return;
+      }
+
       if (action === 'topic' && req.method === 'POST') {
+        const t0 = Date.now();
         const buf = await readBody(req);
         if (!buf.length) return sendError(res, 400, 'validation_failed', 'Empty clip');
         const ct = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         const allowed = ['audio/webm', 'video/webm', 'audio/mp4', 'video/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg'];
         if (!allowed.includes(ct)) return sendError(res, 415, 'unsupported_media_type', `Unsupported media type: ${ct}`);
+        s.topicUpload = { contentType: req.headers['content-type'] || ct, mime: ct, size: buf.length, isVideo: ct.startsWith('video/'), hasVideoTrack: ct.startsWith('video/') };
         const text = buf.toString('utf8');
+        if (cfg.topicDelayMs) await sleep(cfg.topicDelayMs);
         if (text.toLowerCase().includes('no_speech')) {
-          return sendError(res, 422, 'no_speech', 'No intelligible speech found');
+          return sendError(res, 422, 'no_speech', 'Hmm, I did not catch that. What is your topic?');
         }
         const topic = inferTopic(text);
         s.topic = topic;
         s.state = 'topic_done';
         s.topicText = text;
+        // Generated-looking casual reply (<=25 words, mentions topic, invites pitch).
+        s.topic_reply = `${topic}? Bold choice. Alright — pitch me on ${topic}. Convince me you belong.`;
+        const total = Date.now() - t0;
         return sendJson(res, 200, {
           topic,
-          bouncer_line: `Interesting… ${topic}. Alright, start LARPing about ${topic}. Convince me.`,
-        });
+          bouncer_line: s.topic_reply,
+        }, { 'Server-Timing': timingHeader({ extract: 3, stt: Math.max(1, total - 6), llm: 5, total }) });
       }
 
       if (action === 'submit' && req.method === 'POST') {
@@ -201,9 +268,16 @@ export function createFakeBackend({ adminToken } = {}) {
         const allowed = ['audio/webm', 'video/webm', 'audio/mp4', 'video/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg'];
         if (!allowed.includes(ct)) return sendError(res, 415, 'unsupported_media_type', `Unsupported media type: ${ct}`);
         const text = buf.toString('utf8');
+        s.larpUpload = { contentType: req.headers['content-type'] || ct, mime: ct, size: buf.length, isVideo: ct.startsWith('video/'), hasVideoTrack: ct.startsWith('video/') };
         s.larpText = text;
         s.verdict = inferVerdict(text);
-        s.state = 'done';
+        s.verdict_line = s.verdict.access === 'granted'
+          ? `Access granted. ${s.verdict.review_line}`
+          : `Access denied. ${s.verdict.review_line}`;
+        s.score = scoreFor(s.verdict);
+        s.required = FAKE_REQUIRED;
+        s.readyAt = Date.now() + cfg.judgeDelayMs;
+        s.state = cfg.judgeDelayMs ? 'processing' : 'done';
         // Report: transcripts + claim_checks retained, NO audio stored.
         reports.set(id, {
           session_id: id, scenario_id: s.scenario_id, topic: s.topic,
@@ -226,11 +300,20 @@ export function createFakeBackend({ adminToken } = {}) {
       }
 
       if (action === 'result' && req.method === 'GET') {
-        if (s.state !== 'done' || !s.verdict) return sendJson(res, 200, { status: 'processing' });
+        const tStart = Date.now();
+        if (s.state === 'processing' && s.verdict && s.readyAt && Date.now() >= s.readyAt) s.state = 'done';
+        if (s.state !== 'done' || !s.verdict) {
+          const elapsed = s.readyAt ? Math.max(0, cfg.judgeDelayMs - (s.readyAt - Date.now())) : 0;
+          const stage = !s.verdict ? 'queued' : (elapsed < 120 ? 'transcribing' : 'judging');
+          const body = { status: 'processing', stage };
+          if (stage === 'queued') body.queue_position = 1;
+          return sendJson(res, 200, body, { 'Server-Timing': timingHeader({ total: 2, queue: 1 }) });
+        }
         return sendJson(res, 200, {
           status: 'done', access: s.verdict.access,
+          score: s.score ?? scoreFor(s.verdict), required: s.required ?? FAKE_REQUIRED,
           review_line: s.verdict.review_line, highlights: s.verdict.highlights,
-        });
+        }, { 'Server-Timing': timingHeader({ total: Math.max(1, Date.now() - tStart), judge: cfg.judgeDelayMs || 5 }) });
       }
 
       return sendError(res, 404, 'not_found', 'Route not found');

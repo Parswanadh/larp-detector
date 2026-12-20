@@ -79,7 +79,34 @@ export function seedGameData(db, { seedPath } = {}) {
 
 export function initGameDb(db, opts = {}) {
   applyGameSchema(db);
+  // Voice layer (additive, idempotent): server-held spoken lines per session/kind.
+  // Created here (not contracts/game.sql, integrator-owned) so reboots on an
+  // existing DB gain the table without a migration framework.
+  db.exec(`CREATE TABLE IF NOT EXISTS session_lines (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('greeting','topic_reply','verdict')),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, kind)
+  )`);
   seedGameData(db, opts);
+}
+
+export function upsertSessionLine(db, sessionId, kind, text) {
+  if (!sessionId || !['greeting', 'topic_reply', 'verdict'].includes(kind) || typeof text !== 'string' || !text.trim()) return;
+  db.prepare(`INSERT INTO session_lines(session_id,kind,text,created_at) VALUES(?,?,?,?)
+    ON CONFLICT(session_id,kind) DO UPDATE SET text=excluded.text, created_at=excluded.created_at`)
+    .run(sessionId, kind, text, nowIso());
+}
+export function getSessionLine(db, sessionId, kind) {
+  try {
+    const row = db.prepare('SELECT text FROM session_lines WHERE session_id=? AND kind=?').get(sessionId, kind);
+    return row?.text || null;
+  } catch { return null; }
+}
+export function sessionLineTexts(db, sessionId) {
+  try { return db.prepare('SELECT text FROM session_lines WHERE session_id=?').all(sessionId).map(r => r.text); }
+  catch { return []; }
 }
 
 export function rowToScenario(row) {

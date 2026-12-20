@@ -111,7 +111,8 @@ describe('openapi.yaml structural sanity', () => {
     }
   });
   test('documented routes cover required set', () => {
-    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
+    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}/speak', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
+    assert.ok(spec.components.schemas.SpeakRequest, 'missing SpeakRequest');
     for (const s of ['Rule', 'PublicScenario', 'AdminScenario', 'Report', 'ClaimCheck', 'RuleScore', 'Error']) assert.ok(spec.components.schemas[s], `missing schema ${s}`);
   });
   test('clip bodies list each allowed media type individually', () => {
@@ -165,6 +166,7 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     // Fake deps accept the clip bytes as-is (no ffmpeg): text stands in for a tiny webm clip.
     const topic = await call('POST', `/api/sessions/${sessionId}/topic`, { token: null, clip: 'quantum computing' });
     assert.equal(topic.status, 200, topic.text);
+    assert.match(topic.headers.get('server-timing') || '', /llm;dur=/);
     assertValid(topic.json, responseSchema('/api/sessions/{sessionId}/topic', 'post', 200), 'topic');
     const sub = await call('POST', `/api/sessions/${sessionId}/submit`, { token: null, clip: 'I am a world expert in quantum computing with ten years of deep experience' });
     assert.equal(sub.status, 202, sub.text);
@@ -180,6 +182,16 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     }
     assert.ok(done, 'result never finished');
     assert.equal(done.json.status, 'done');
+    assert.equal(typeof done.json.score, 'number'); assert.equal(typeof done.json.required, 'number');
+    assert.ok(done.headers.get('server-timing'), 'result Server-Timing');
+  });
+  test('POST speak returns audio/mpeg for held greeting/verdict lines', async () => {
+    const g = await call('POST', `/api/sessions/${sessionId}/speak`, { token: null, body: { kind: 'greeting' } });
+    assert.equal(g.status, 200, g.text); assert.match(g.headers.get('content-type'), /audio\/mpeg/); assert.ok(g.text.length > 0);
+    const v = await call('POST', `/api/sessions/${sessionId}/speak`, { token: null, body: { kind: 'verdict' } });
+    assert.equal(v.status, 200, v.text);
+    const bad = await call('POST', `/api/sessions/${sessionId}/speak`, { token: null, body: { kind: 'nope' } });
+    assert.equal(bad.status, 400); assertValid(bad.json, responseSchema('/api/sessions/{sessionId}/speak', 'post', 400), 'speak 400');
   });
   test('GET /api/reports list + detail validate ReportSummary/Report', async () => {
     const list = await call('GET', '/api/reports?limit=50');

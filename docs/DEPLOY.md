@@ -61,7 +61,10 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `JOB_CONCURRENCY` | `4` | Parallel judging jobs (`server/game/pipeline.js`). Load-tested: 4 ≈ 2× the throughput of 2. |
 | `JOB_QUEUE_MAX` | `20` | Max queued+running judging jobs before submit answers `503 busy`. |
 | `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
-| `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
+| `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit`/`speak` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
+| `TTS_MODEL` / `TTS_VOICE` / `TTS_TIMEOUT_MS` | `gpt-4o-mini-tts` / `marin` / `6000` | Voice TTS for `POST …/speak` (server-held lines only). |
+| `TTS_CACHE_MAX_ENTRIES` / `TTS_CACHE_MAX_BYTES` | `200` / `33554432` | In-memory TTS LRU cache caps. |
+| `WARM_INTERVAL_MS` | `45000` (`0` disables) | Periodic fast-model keep-warm interval (also warmed at startup + session create). |
 | `RESULT_RATE_LIMIT_PER_MIN` | `600` | `GET /api/sessions/:id/result` polling bucket per IP per minute (its own bucket, separate from the general limit). |
 | `STEP_TIMEOUT_MS` | `45000` | Per-step deadline for extract/transcribe/topic-extraction/judge; a hung step can never pin a queue slot or request. |
 | `JOB_TIMEOUT_MS` | `120000` | Overall judging-job deadline (checked between steps and before publishing). |

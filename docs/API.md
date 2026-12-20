@@ -27,7 +27,8 @@ views etc. do — the frontend never calls them.)
 
 ```
 GET  /api/scenarios/random                      -> public scenario (script + optional character_card)
-POST /api/sessions {scenario_id?}               -> 201 {session_id, scenario_id, expires_at}
+POST /api/sessions {scenario_id?}               -> 201 {session_id, scenario_id, expires_at, greeting}
+POST /api/sessions/:id/speak {kind}             -> 200 audio/mpeg (server-held line; 503 tts_unavailable -> fall back to text)
 POST /api/sessions/:id/topic    (raw clip 1)    -> 200 {topic, bouncer_line}
 POST /api/sessions/:id/submit   (raw clip 2)    -> 202 {status:"processing"}
 GET  /api/sessions/:id/result                   -> poll until done/error
@@ -58,7 +59,7 @@ DELETE /api/sessions/:id                        -> 204 (discard; idempotent)
 5. **Result.** `GET /api/sessions/:id/result` (poll with backoff, see client). Responses:
    `200 {status:"processing", stage:"queued"|"transcribing"|"judging", queue_position?}` while judging
     (~6–9 s on the mock; measured ≈ 9–12 s real; `queue_position` is 1-based and present only while queued),
-   `200 {status:"done", access:"granted"|"denied", review_line, highlights[]}` when finished
+   `200 {status:"done", access:"granted"|"denied", score, required, review_line, highlights[]}` (`score`=100-round(bluff), `required`=100-threshold; `Server-Timing` header on topic/result) when finished
    (`highlights` has 0–3 short strings), or `200 {status:"error", message}` if judging failed.
    `Cache-Control: no-store` is sent on **all** `/api/*` responses, not only result. Show `review_line` as the bouncer's verdict;
    open/close the doors on `access`.
@@ -196,7 +197,7 @@ The example client throws
 | `payload_too_large` | 413 | Clip > 25 MiB | Tell the player the clip was too long, return to recording with a shorter cap. (Should not happen at 1 Mbps / 2 min.) |
 | `unsupported_media_type` | 415 | `Content-Type` not in the allowed list | Fallback bug: check the mime fallback chain; retry with `video/webm` blob type. Show a friendly error meanwhile. |
 | `no_speech` | 422 | Topic clip had < 1 intelligible word (mock: < 1 KB) | Re-ask the topic on screen (“didn't catch that — say your topic again”) and let them re-record clip 1. Session is still usable. |
-| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP general on `scenarios/random` + `sessions` routes excl. result; 20/min/IP on `topic`/`submit`; result polling has its own 600/min/IP bucket; **not** `/api/health`, not admin) | Back off, honour `Retry-After`. Behind the tunnel the bucket key is `CF-Connecting-IP` (trusted only from loopback). |
+| `rate_limited` | 429 | Too many public requests (real backend: 120/min/IP general on `scenarios/random` + `sessions` routes excl. result; 20/min/IP on `topic`/`submit`/`speak`; result polling has its own 600/min/IP bucket; **not** `/api/health`, not admin) | Back off, honour `Retry-After`. Behind the tunnel the bucket key is `CF-Connecting-IP` (trusted only from loopback). |
 | `gone` | 410 | Session expired and was swept (some paths) | Same as `not_found`: play-again state. |
 | `ai_unavailable` | 503 | AI/deps not configured or upstream unavailable (topic/submit; clip validated first, then deleted) | "Judging unavailable — try again later"; do not loop-retry uploads. Check health `ai_configured`. |
 | `timeout` | 504 | Topic step exceeded its deadline (`STEP_TIMEOUT_MS`) | "Took too long — try again"; re-record/retry the topic upload once. |
