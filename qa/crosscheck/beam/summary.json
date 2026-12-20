@@ -1,0 +1,54 @@
+{
+  "n_joined": 27,
+  "agreement_your_vs_detector_access": {
+    "count": 26,
+    "total": 27,
+    "rate": 0.9629629629629629
+  },
+  "agreement_your_vs_expected_access": {
+    "correct": 25,
+    "total": 25,
+    "rate": 1
+  },
+  "agreement_detector_vs_expected_access": {
+    "correct": 24,
+    "total": 25,
+    "rate": 0.96
+  },
+  "pearson_your_vs_detector_bluff_score": 0.8108092746884135,
+  "auc_genuine_vs_parody": {
+    "yours": 1,
+    "detector": 1
+  },
+  "per_label_mean_bluff_score": {
+    "yours": {
+      "genuine": {
+        "n": 8,
+        "mean": 13.375
+      },
+      "parody": {
+        "n": 6,
+        "mean": 79
+      },
+      "edge": {
+        "n": 13,
+        "mean": 26.615384615384617
+      }
+    },
+    "detector": {
+      "genuine": {
+        "n": 8,
+        "mean": 21.400000000000002
+      },
+      "parody": {
+        "n": 6,
+        "mean": 54.51666666666666
+      },
+      "edge": {
+        "n": 13,
+        "mean": 31.092307692307692
+      }
+    }
+  },
+  "n_disagreements": 8
+}
