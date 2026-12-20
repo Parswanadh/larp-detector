@@ -35,7 +35,7 @@ test('greeting: generated when valid, fallback on throw/hang/junk', async () => 
 
 test('extractTopicAndReply: one call, topic+bouncer; junk line -> topic kept, line null', async () => {
   let calls = 0;
-  const ai = okAi(() => { calls++; return { text: '', json: { topic: 'quantum computing', bouncer_line: 'Quantum computing, huh? Pitch it like a pro — convince me.' } }; });
+  const ai = okAi(() => { calls++; return { text: '', json: { topic: 'quantum computing', bouncer_line: "You've picked quantum computing? Pitch it like a pro — convince me you know it." } }; });
   const r = await extractTopicAndReply({ ai, transcript: 'my topic is quantum computing', scenario });
   assert.equal(calls, 1);
   assert.equal(r.topic, 'quantum computing'); assert.match(r.bouncer_line, /quantum/i);

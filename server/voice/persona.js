@@ -1,0 +1,240 @@
+// Shared playful spoken-style system for ALL generated bouncer speech:
+// greeting, topic reply, review/verdict lines, and the realtime instructions.
+// Pure functions + data only (no imports, no I/O) so any caller — lines.js,
+// realtime.js, qa scripts — can share one voice. Zero dependencies.
+
+// ---------------------------------------------------------------- banter seeds
+// Archetypes as DATA: prompts SAMPLE a random subset per call (see
+// pickBanterSeeds) so consecutive lines never repeat the same shape.
+// Tease the situation/topic, never the person or any protected trait.
+export const BANTER_SEEDS = Object.freeze({
+  greeting: Object.freeze([
+    'dramatic announcement, mock-reverent: "ohh, the LARPER has arrived!" energy — announce the player like a headliner, then ask their topic',
+    'stage-whisper welcome: like you are letting them in on a secret, then ask what topic they are bringing',
+    'fake guest-list check: squint, pretend to find their name, act scandalised it took so long',
+    '"rumour had it" opener: pretend the queue has been gossiping about this exact player arriving',
+    'sarcastic red-carpet: lay it on thick about the velvet rope, the cameras, the sheer occasion of them',
+    'raised-eyebrow arrival: notice them like you noticed something interesting, then bounce to the topic question',
+    'mock-formal door announcement: give the doorway a tiny fanfare in words, then get straight to topic',
+    'delighted double-take: "wait — wait — ohh, it is you" energy, then ask what they want to talk about',
+  ]),
+  topic: Object.freeze([
+    'impressed-suspicious: praise the topic choice, then pretend to doubt they can really pull it off',
+    '"ohh we\'re doing {topic} today?" — delighted disbelief, riff on the words they actually said',
+    'raised-eyebrow challenge: {topic} with that face — require them to justify the choice in the pitch',
+    'instant bet: "ten bucks says you can\'t {topic}-level this" / wager implied, then invite the pitch',
+    'instant cliché riff: grab one concrete word from their topic and spin a two-second joke from it',
+    'mock-solemn: treat {topic} like a very serious diplomatic event, then drop the act and invite',
+    'greedy callback: repeat their topic phrase back with delight, twist it, then "go on then"',
+    'suspicious-but-sweet: "mm, {topic}. Bold. …I like bold. Convince me." shape',
+  ]),
+  granted: Object.freeze([
+    'grudging respect: "ugh. okay. that worked." — annoyed you liked it, let them in anyway',
+    'full hype: treat the pitch like a headline act, velvet rope unclips itself, in they go',
+    '"I hate that that worked" — reluctant grin, concede the door was won fairly',
+    'puts up a token fight then folds instantly: "nope, nope… oh, fine, in you go"',
+    'tips an imaginary hat: respect shown, a beat of ceremony, then wave them through',
+    'solemn door verdict: this one time, grant like a judge who secretly loved the case',
+  ]),
+  denied: Object.freeze([
+    'kind-roast: roast the pitch (never the person), land the no softly on the situation',
+    '"nice try, tiny bow" — applaud the effort, close the rope kindly, send them off glowing',
+    'come-back-later: door stays shut today, invite a rematch with sharper facts',
+    'the-door-has-spoken: mock-solemn oracle voice for one line, then break character kindly',
+    'blame the rope / the queue / the weather — anything but the person — then a gentle no',
+    'scorekeeper shrug: one brave attempt praised, rope stays, rematch invited',
+  ]),
+  denied_hard: Object.freeze([
+    'kind-roast, firmer: the pitch missed the door entirely; applaud going for it, rope stays shut',
+    'the-door-has-spoken: mock-oracle verdict, no cruelty, rematch openly invited',
+    'blame the situation loudly: wrong day, wrong rope, wrong everything — still a no, still kind',
+  ]),
+});
+
+// --------------------------------------------------------------- core voice rules
+export const PLAYFUL_VOICE_RULES = [
+  'Sound like a quick-witted, warm, teasing human doorman reacting live — never like a script, a form, or a robot.',
+  'Speak, do not write: contractions everywhere ("I\'m", "don\'t", "can\'t"), fragments and interjections are welcome ("ohh", "oh wow", "hah", "mm", "wait wait wait").',
+  'Natural rhythm: short–long–short sentences. An occasional self-interruption ("I was going to say — never mind, go on") is human; do not overdo it.',
+  'React to the player\'s actual words: quote or riff on their topic/phrase, then twist it once. Running callbacks beat fresh jokes every time.',
+  'Vary every opener. Never reuse a template shape, catchphrase, or sentence pattern from the previous line.',
+  'Tease the situation and the topic, never the person, and never any protected trait. Warm first, cheeky second, kind always.',
+  'Banned robotic/corporate phrasing: "I am here to", "Please state", "Welcome to", "As an AI", "Certainly", numbered or bulleted lists, and anything that reads like a form being read aloud.',
+  'No stage directions, no markdown, no emojis, no brackets — speech only, exactly what a mouth would say.',
+  'Spell numbers out ("ten bucks", "one more chance"), never digits or symbols in spoken lines.',
+  'Keep it short: at most 25 words per turn (verdict lines at most 30). End topic replies by clearly inviting the pitch: "go on then, convince me".',
+].join(' ');
+
+/** Terse version of the rules for word-budgeted realtime instructions. */
+export const PLAYFUL_VOICE_RULES_SHORT = 'Speak like a human: contractions, fragments, interjections ("ohh", "hah", "wait wait wait"), short–long–short rhythm, occasional self-interruption. React to their actual words, quote/riff once, running callbacks, vary every opener — no repeated shapes. Tease the topic/situation, never the person. No robotic or corporate phrasing ("I am here to", "Please state", "Welcome to", "As an AI", "Certainly"), no lists, stage directions, markdown or emojis. Spell numbers out. Turns at most 25 words (realtime: at most 20).';
+
+ /** Compact style block for text-generation prompts. */
+export function playfulStylePrompt({ kind = '', recentLines = [] } = {}) {
+  const seeds = pickBanterSeeds(kind || 'greeting', { recentLines });
+  const avoid = (recentLines || []).slice(-3)
+    .map((l) => String(l || '').trim()).filter(Boolean);
+  const parts = [
+    'VOICE: a quick-witted, warm, teasing human doorman reacting live. NOT robotic, NOT corporate, NOT form-like.',
+    PLAYFUL_VOICE_RULES,
+  ];
+  if (seeds.length) parts.push(`Use ONE of these opener shapes (pick the feel, invent the words — do not copy verbatim): ${seeds.map((s) => `"${s}"`).join(' | ')}`);
+  if (avoid.length) parts.push(`Do NOT reuse these recent openers or shapes: ${avoid.map((s) => `"${s.slice(0, 40)}"`).join(' | ')}`);
+  return parts.join('\n');
+}
+
+// ------------------------------------------------------------------ seed picker
+function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+/**
+ * Random subset of banter seeds for `kind`, honouring a rolling `recentLines`
+ * window: a seed whose first-3-words signature already opened a recent line is
+ * skipped, so the same pair never repeats twice in a row when history is given.
+ * `rng` injectable for tests. Returns up to `count` seeds (1 if kind unknown).
+ */
+export function pickBanterSeeds(kind, { count = 2, rng = Math.random, recentLines = [] } = {}) {
+  const poolAll = BANTER_SEEDS[kind] || BANTER_SEEDS.greeting;
+  const recentOpeners = (recentLines || []).map((l) => String(l || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join(' ')).filter(Boolean);
+  const recentSet = new Set(recentOpeners);
+  // Seeds are archetype descriptions; avoid ones whose signature words opened a recent line.
+  const pool = poolAll.filter((seed) => {
+    const sig = seed.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join(' ');
+    return !recentSet.has(sig);
+  });
+  const usable = pool.length ? pool : [...poolAll];
+  const shuffled = [...usable];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor((rng() ?? Math.random()) * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, Math.min(Math.max(count, 1), shuffled.length));
+}
+
+// ------------------------------------------------------------------- TTS delivery
+// Recommended expressiveness presets (see docs/voice/PLAYFUL.md). These are
+// text/parameter judgements only — no audible-quality claim is made.
+export const TTS_DELIVERY = Object.freeze({
+  openai: Object.freeze({
+    model: 'gpt-4o-mini-tts',
+    instructions: 'Playful, quick, warm, slightly mischievous doorman. Smile in the voice: vary pace, land the tease, react like it just happened. Short bursts, natural pauses, never flat or announcer-like.',
+  }),
+  sarvam: Object.freeze({
+    model: 'bulbul:v4-flash',
+    speaker: 'dev_en_conversational',
+    languageCode: 'en-IN',
+    pace: 1.08,
+    pitch: 0.05,
+    loudness: undefined,
+    note: 'Sarvam Bulbul exposes pace/pitch (this provider clamps pace 0.5-2.0, pitch -0.5..0.5); there is no reliable loudness control in the current provider — do not invent one. Slightly brisk pace reads as live reaction; pitch stays near neutral.',
+  }),
+});
+
+// ---------------------------------------------------------------------- the lint
+const BANNED_PHRASES = [
+  'i am here to', 'please state', 'welcome to', 'as an ai', 'certainly',
+  'at this time', 'due to', 'please be advised', 'kindly note', 'per my instructions',
+  'i am designed to', 'as a language model', 'how may i assist', 'how can i help you today',
+  'valued guest', 'esteemed guest', 'dear guest', 'thank you for your patience',
+  'filed under synergy', 'solid pitch, right', 'headhunted from the queue',
+  'personally headhunted', 'synergy, with a clipboard',
+];
+const CONTRACTION_RE = /\b\w+'(t|s|re|ve|ll|d|m)\b/i;
+const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{FE0F}]/u;
+
+function wordsOf(text) { return String(text || '').replace(/[‘’]/g, "'").toLowerCase().match(/[a-z0-9']+/g) || []; }
+function ngrams(words, n) { const out = new Set(); for (let i = 0; i + n <= words.length; i++) out.add(words.slice(i, i + n).join(' ')); return out; }
+function sentencesOf(text) {
+  return String(text || '').split(/[.!?]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Heuristic robotic/repetitive-output detector. Pure.
+ * @param {string} text candidate spoken line
+ * @param {{recentLines?:string[], maxWords?:number, kind?:string}} [opts]
+ *        recentLines = rolling window (last ones checked hardest); maxWords
+ *        defaults by kind: verdict kinds 30, everything else 25.
+ * @returns {{ok:boolean, reasons:string[]}}
+ */
+export function antiRobotLint(text, { recentLines = [], maxWords, kind = '' } = {}) {
+  const reasons = [];
+  // Model output routinely uses curly apostrophes (can’t, What’s) — normalise
+  // before any contraction/word checks or every real line false-positives.
+  const raw = String(text ?? '').replace(/[‘’]/g, "'");
+  const s = raw.trim();
+  if (!s) return { ok: false, reasons: ['empty'] };
+  const limit = Number.isFinite(maxWords) ? maxWords : (/denied|granted|verdict|review/.test(kind) ? 30 : 25);
+  const words = wordsOf(s);
+  const lower = ` ${s.toLowerCase().replace(/[^a-z0-9']+/g, ' ')} `;
+
+  if (/[*_`#>|[\]{}<>]/.test(raw) || /^\s*[-•·]\s/m.test(raw) || /^\s*\d+\s*[.)]\s/m.test(raw)) reasons.push('markdown_or_list');
+  if (EMOJI_RE.test(raw)) reasons.push('emoji');
+  if (/\{topic\}|<<[^>]*>>/.test(raw)) reasons.push('template_leak');
+  if (/\d/.test(s)) reasons.push('digit_number'); // spoken numbers should be spelled out
+  if (words.length > limit) reasons.push(`too_long_${words.length}>${limit}`);
+  if (words.length >= 10 && !CONTRACTION_RE.test(lower)) reasons.push('no_contraction');
+  // Generic announcer/robot openers.
+  const firstTwo = words.slice(0, 2).join(' ');
+  if (words[0] === 'welcome' || words[0] === 'hello' || firstTwo === 'hi there') reasons.push('announcer_opener');
+  if (words[0] === 'please' && words[1] === 'state') reasons.push('form_opener');
+  for (const phrase of BANNED_PHRASES) {
+    const norm = ` ${phrase.toLowerCase().replace(/[^a-z0-9']+/g, ' ').trim()} `;
+    if (lower.includes(norm) || lower.trim().endsWith(norm.trim())) { reasons.push(`banned_phrase:${phrase}`); break; }
+  }
+  // Monotone rhythm: 3+ sentences all within 1 word of each other.
+  const sents = sentencesOf(s);
+  if (sents.length >= 3) {
+    const lens = sents.map((x) => wordsOf(x).length).filter((n) => n > 0);
+    if (lens.length >= 3 && Math.max(...lens) - Math.min(...lens) <= 1) reasons.push('monotone_rhythm');
+  }
+  // Repetition vs the rolling window: same opener (first 2 words) or a shared
+  // 4-gram (3-gram for very short lines) with any recent line.
+  const recent = (recentLines || []).slice(-8).map((l) => String(l || '')).filter(Boolean);
+  if (recent.length && words.length >= 2) {
+    for (const r of recent) {
+      const rw = wordsOf(r);
+      if (rw.length >= 2 && rw.slice(0, 2).join(' ') === firstTwo) { reasons.push('repeated_opener'); break; }
+    }
+    const mine = ngrams(words, words.length < 8 ? 3 : 4);
+    let dup = false;
+    for (const r of recent) {
+      const theirs = ngrams(wordsOf(r), words.length < 8 ? 3 : 4);
+      for (const g of mine) if (theirs.has(g)) { dup = true; break; }
+      if (dup) break;
+    }
+    if (dup) reasons.push('repeated_ngram');
+  }
+  // Same word-block repeated inside the line itself (template echo).
+  if (words.length >= 8) {
+    const seen = new Set(); let echo = false;
+    for (let i = 0; i + 3 <= words.length; i++) {
+      const g = words.slice(i, i + 3).join(' ');
+      if (seen.has(g)) { echo = true; break; }
+      seen.add(g);
+    }
+    if (echo) reasons.push('self_repeat');
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
+/** Variety stats for a set of lines (distinct-1/2, repeated openers). */
+export function varietyStats(lines = []) {
+  const all = (lines || []).map((l) => wordsOf(l)).filter((w) => w.length);
+  const flat = all.flat();
+  const uni = new Set(flat);
+  const bi = new Set(); let biTotal = 0;
+  const openers = new Map();
+  for (const w of all) {
+    for (let i = 0; i + 1 < w.length; i++) { bi.add(w.slice(i, i + 2).join(' ')); biTotal++; }
+    const op = w.slice(0, 2).join(' ');
+    if (op) openers.set(op, (openers.get(op) || 0) + 1);
+  }
+  const repeatedOpeners = [...openers.entries()].filter(([, n]) => n > 1);
+  return {
+    lines: all.length,
+    distinct1: flat.length ? +(uni.size / flat.length).toFixed(3) : 0,
+    distinct2: biTotal ? +(bi.size / biTotal).toFixed(3) : 0,
+    repeatedOpeners: repeatedOpeners.length,
+    repeatedOpenerLines: repeatedOpeners.reduce((a, [, n]) => a + n, 0),
+  };
+}
+
+export { hashStr as _hashStrForTests };
