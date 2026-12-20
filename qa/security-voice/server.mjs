@@ -18,6 +18,7 @@ const app = await createServer({
   greetingPoolSize: 0,
   frontendDir: '/tmp/opencode/sec-voice/frontend',
   frontendConnectSrcExtra: process.env.SV_CONNECT_EXTRA || '',
+  corsOrigins: process.env.SV_CORS_ORIGINS || undefined,
 });
 console.log(`[sec-voice harness] listening ${app.url} frontend=/`);
 process.on('SIGTERM', async () => { await app.close(); process.exit(0); });

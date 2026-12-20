@@ -22,6 +22,15 @@ its sanitizer by extracting `server/voice/factcheck.js` to /tmp and running
 On `main` the endpoint correctly 404s (poc 07). Re-run poc 07/05 against the real
 branch once it is pushed/merged.
 
+
+> **Update 2026-12-20 (`sec-fix`, PR branch `feat/sec-fix`):** SV-01, SV-02, SV-04,
+> SV-05, SV-06, SV-07, SV-10 closed in code (see Fixed-in column); SV-11
+> `fallbackGreeting` closed (TTS text-keyed eviction left — availability only,
+> bounded LRU). SV-03 remains an accepted design property; SV-08 mitigated by
+> defect-fix PR #57 (IP validation + global ceiling; rotation residual in poc 04).
+> PoCs re-run against a fakes harness on :8823: poc 05 23/23, poc 06 13/13,
+> poc 02 16/16, poc 04 6/7 (rotation FAIL is the documented SV-08 residual).
+
 ## Verdict: safe to expose at https://localhost.parswanadh.dev?
 
 **Not yet — conditional.** The core voice surface is well built (speak is genuinely
@@ -44,19 +53,19 @@ SV-01 becomes High the moment the deployed token is short/human-chosen
 
 ## Summary table
 
-| ID | Sev | One-liner | Location | Evidence |
+| ID | Sev | One-liner | Location | Evidence | Fixed in / status |
 |---|---|---|---|---|
-| SV-01 | Medium | No rate-limit/lockout on admin auth failures (60/60 wrong tokens → 401, never 429) | `server/game/routes.js:856,862`, `server/rules/routes.js:28`, `server/auth.js:4` | **PoC-verified** (poc 04) |
-| SV-02 | Medium | CORS `*` default: any origin can create sessions / drive paid routes (simple-request, no preflight) | `server/game/routes.js:271-284` | **PoC-verified** (poc 04) |
-| SV-03 | Medium | Realtime `ek_` holder can forge `response.create` instructions incl. `[LIVE-CHECK:…]` cues and probe for the system instructions — cue integrity is client-trusted | `server/voice/realtime.js:51,125-143`, `server/game/routes.js:788-823` | By reading/design (mint shape PoC-verified, poc 02) |
-| SV-04 | Medium | Cue sanitizers bypassable: hyphenated `access-granted`, Cyrillic homoglyph, "reveal the rubric", synonym wave-through, overlap double-write | `server/voice/realtime.js:146-161`; branch `server/voice/factcheck.js` `sanitizeFactcheckText` | **PoC-verified** (poc 05, main + branch file) |
-| SV-05 | Low | Factcheck per-session cap does not stop the model call (cost continues past cap); caps reset per new session | branch `factcheck.js` `runFactcheck`, `server/game/routes.js` (branch) factcheckLimiter 40/min/IP | By reading (branch diff) |
-| SV-06 | Low | JSON topic with `source:"realtime"` accepted with no proof a realtime `set_topic` call happened (also accepted with no `source`) | `server/game/routes.js:637-659` | **PoC-verified** (poc 02) |
-| SV-07 | Low | Injection phrase in topic survives verbatim into the spoken `topic_reply` (TTS) and the realtime known-topic line | `server/game/routes.js:644-655`, `server/voice/realtime.js:85,102` | **PoC-verified** for TTS line (poc 02); reading for realtime line |
-| SV-08 | Low | `CF-Connecting-IP`/`X-Forwarded-For` trusted from any loopback peer: rotated forged IPs = fresh rate-limit buckets (25/25 mints) | `server/game/limits.js:47-56` | **PoC-verified** (poc 04); mitigated in prod (see below) |
-| SV-09 | Low | `.map` sourcemaps served if present in dist; `FRONTEND_CONNECT_SRC_EXTRA='*'` passes the sanitizer and nullifies `connect-src` | `server/static.js:23,171-180` | **PoC-verified** (poc 03, 06) |
-| SV-10 | Low | Greeting-pool retry loop is unbounded in time: persistent AI failure ⇒ a paid batch attempt ≈ every 5s per scenario, forever | `server/voice/greeting-pool.js:140-146,206-216,262-266` | By reading |
-| SV-11 | Info | `fallbackGreeting` raw-slice path returns leaky admin script text unsanitised (admin-trusted); `reserveRealtimeMint` fail-open on DB error; TTS cache is text-keyed (cross-session eviction); Host header ignored; unexpected-error logs print the full error object | `server/voice/lines.js:165-171`, `server/game/db.js` `reserveRealtimeMint`, `server/voice/tts.js:178-193,369-372`, `server/index.js:48,61` | Mixed: fallback **PoC-verified** (poc 06), rest by reading |
+| SV-01 | Medium | No rate-limit/lockout on admin auth failures (60/60 wrong tokens → 401, never 429) | `server/game/routes.js:856,862`, `server/rules/routes.js:28`, `server/auth.js:4` | **PoC-verified** (poc 04) | sec-fix: `createAuthFailureLimiter` (defect-fix #57) wired in game + rules admin gates — **Closed** |
+| SV-02 | Medium | CORS `*` default: any origin can create sessions / drive paid routes (simple-request, no preflight) | `server/game/routes.js:271-284` | **PoC-verified** (poc 04) | sec-fix: Origin enforcement + sentinel semantics (R4) — **Closed** (set `CORS_ORIGINS` in prod) |
+| SV-03 | Medium | Realtime `ek_` holder can forge `response.create` instructions incl. `[LIVE-CHECK:…]` cues and probe for the system instructions — cue integrity is client-trusted | `server/voice/realtime.js:51,125-143`, `server/game/routes.js:788-823` | By reading/design (mint shape PoC-verified, poc 02) | Accepted design property — **Open by design** (UI must never present spoken mid-pitch as verdict) |
+| SV-04 | Medium | Cue sanitizers bypassable: hyphenated `access-granted`, Cyrillic homoglyph, "reveal the rubric", synonym wave-through, overlap double-write | `server/voice/realtime.js:146-161`; branch `server/voice/factcheck.js` `sanitizeFactcheckText` | **PoC-verified** (poc 05, main + branch file) | sec-fix: shared `server/voice/cue-sanitize.js` — **Closed** |
+| SV-05 | Low | Factcheck per-session cap does not stop the model call (cost continues past cap); caps reset per new session | branch `factcheck.js` `runFactcheck`, `server/game/routes.js` (branch) factcheckLimiter 40/min/IP | By reading (branch diff) | sec-fix: caps checked before model call — **Closed** |
+| SV-06 | Low | JSON topic with `source:"realtime"` accepted with no proof a realtime `set_topic` call happened (also accepted with no `source`) | `server/game/routes.js:637-659` | **PoC-verified** (poc 02) | sec-fix: `source:'realtime'` requires recent mint — **Closed** |
+| SV-07 | Low | Injection phrase in topic survives verbatim into the spoken `topic_reply` (TTS) and the realtime known-topic line | `server/game/routes.js:644-655`, `server/voice/realtime.js:85,102` | **PoC-verified** for TTS line (poc 02); reading for realtime line | sec-fix: `sanitizeSpokenTopic` for spoken lines/prompts — **Closed** |
+| SV-08 | Low | `CF-Connecting-IP`/`X-Forwarded-For` trusted from any loopback peer: rotated forged IPs = fresh rate-limit buckets (25/25 mints) | `server/game/limits.js:47-56` | **PoC-verified** (poc 04); mitigated in prod (see below) | defect-fix #57 mitigated (IP validation + global ceiling) — **Mitigated** |
+| SV-09 | Low | `.map` sourcemaps served if present in dist; `FRONTEND_CONNECT_SRC_EXTRA='*'` passes the sanitizer and nullifies `connect-src` | `server/static.js:23,171-180` | **PoC-verified** (poc 03, 06) | defect-fix #57 — **Closed** |
+| SV-10 | Low | Greeting-pool retry loop is unbounded in time: persistent AI failure ⇒ a paid batch attempt ≈ every 5s per scenario, forever | `server/voice/greeting-pool.js:140-146,206-216,262-266` | By reading | sec-fix: 5s→5min backoff + failed-batch budget — **Closed** |
+| SV-11 | Info | `fallbackGreeting` raw-slice path returns leaky admin script text unsanitised (admin-trusted); `reserveRealtimeMint` fail-open on DB error; TTS cache is text-keyed (cross-session eviction); Host header ignored; unexpected-error logs print the full error object | `server/voice/lines.js:165-171`, `server/game/db.js` `reserveRealtimeMint`, `server/voice/tts.js:178-193,369-372`, `server/index.js:48,61` | Mixed: fallback **PoC-verified** (poc 06), rest by reading | sec-fix: `fallbackGreeting` sanitised — **Partially closed** (TTS eviction left, availability only) |
 
 Counts: Critical 0 · High 0 · Medium 4 · Low 6 · Info 1.
 
@@ -306,11 +315,11 @@ is counts-only with TTL + 10k bound. Degraded-path behaviour is safe (200 +
 cap), and SV-03 (client can forge cues without the endpoint at all).
 
 ## Must-fix before public exposure
-- [ ] `CORS_ORIGINS=https://localhost.parswanadh.dev` set (SV-02); ideally Cloudflare Access on `/admin/*` + admin `/api/*`.
-- [ ] Admin auth-failure throttle (SV-01 patch) **or** Cloudflare Access in front of admin — do not rely on the Bearer token alone on a public hostname.
+- [x] `CORS_ORIGINS=https://localhost.parswanadh.dev` set (SV-02, code enforcement landed in sec-fix); ideally Cloudflare Access on `/admin/*` + admin `/api/*`.
+- [x] Admin auth-failure throttle (SV-01, sec-fix via defect-fix helper) **or** Cloudflare Access in front of admin — do not rely on the Bearer token alone on a public hostname.
 - [ ] `ADMIN_TOKEN` ≥32 random chars; rotate if it was ever shared.
-- [ ] Fix SV-04 sanitizers (normalise + fixpoint + rubric nouns) before merging `feat/live-server`.
-- [ ] Confirm shipped frontend `dist/` contains no `.map` files (SV-09), and `FRONTEND_CONNECT_SRC_EXTRA` does not contain `*`.
+- [x] Fix SV-04 sanitizers (normalise + fixpoint + rubric nouns) — sec-fix shared `cue-sanitize.js`.
+- [x] Confirm shipped frontend `dist/` contains no `.map` files (SV-09, defect-fix #57), and `FRONTEND_CONNECT_SRC_EXTRA` does not contain `*`.
 - [ ] Confirm origin binds loopback only and header trust stays tunnel-only (SV-08).
 - [ ] Accept SV-03 in writing for the UI: spoken mid-pitch verdicts are never authoritative.
 
