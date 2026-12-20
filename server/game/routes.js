@@ -20,6 +20,9 @@ import { sanitizeSpokenTopic, containsForbiddenCueText } from '../voice/cue-sani
 import { ALLOWED_MIME, GENERIC_ERROR, JobQueue, accessFor, aiUnavailable, createDepResolver,
   extractTopicPhrase, removeFileLocal, renderTemplate, resolveModels, reviewLineFacts, sanitizeTopicLocal, withTimeout, wordCount } from './pipeline.js';
 import { pickBand } from '../scoring/decide.js';
+import { ensureHofDb as _ensureHofDb, deleteHofPlayer as _delHofPlayer, getHofPlayer as _hofPlayerRow, getHofSettings as _hofSettings, imageModerationEnabled as _hofImgMod, isHofEnabled as _isHofEnabled } from '../hof/db.js';
+import { checkEligibility as _hofElig, mintClaim as _hofMint, resolveClaimSecret as _hofSecret } from '../hof/eligibility.js';
+import { hofSpeakLine as _hofSpeakLine } from '../hof/player.js';
 
 const BANDS = ['granted_strong','granted','denied','denied_hard','too_quiet','injection'];
 const isObj = v => v!==null && typeof v==='object' && !Array.isArray(v);
@@ -282,6 +285,11 @@ export function createGameHandler(opts={}) {
     const v = opts.factcheckTimeoutMs ?? deps.factcheckTimeoutMs ?? Number(process.env.FACTCHECK_TIMEOUT_MS);
     return Number.isFinite(v) && v > 0 ? Math.floor(v) : FACTCHECK_DEFAULT_TIMEOUT_MS;
   };
+  // Hall of Fame (additive, flag-gated): peek-only when off (no tables touched).
+  const _hofOpts = opts.hof || {};
+  const hofEnabled = () => (typeof opts.hofEnabled === 'boolean' ? opts.hofEnabled : typeof _hofOpts.enabled === 'boolean' ? _hofOpts.enabled : _isHofEnabled(db));
+  const hofNow = () => Number((_hofOpts.now ? _hofOpts.now() : opts.hofNow ? opts.hofNow() : Date.now()));
+  const hofSecret = () => _hofSecret({ secret: opts.hofSecret ?? _hofOpts.secret, secretDir: opts.hofSecretDir ?? _hofOpts.secretDir, dataDir: opts.hofDataDir ?? _hofOpts.dataDir });
   const checkExpensive = async (req) => {
     const rl = expensiveLimiter.check(clientIp(req));
     if (!rl.ok) { /* Retry-After preserved by caller via header below */ }
@@ -392,6 +400,7 @@ export function createGameHandler(opts={}) {
     for (const t of sessionLineTexts(db, id)) evictTtsText(t);
     try { factcheckTracker.forget?.(id); } catch {}
     await removeSessionFiles(row);
+    try { _delHofPlayer(db, id); } catch {}
     db.prepare('DELETE FROM sessions WHERE id=?').run(id); // session_lines cascade
   }
   // Restart recovery (CR-03/BUG-04): a job that was in flight when the process
@@ -737,7 +746,17 @@ export function createGameHandler(opts={}) {
             const { score, required, decision_reason } = decisionForResult({ access: rep.access, bluffScore: bluff, threshold: thUsed, report: rj });
             const tm=rj.timings_ms||{};
             res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
-            return sendJson(res,200,{status:'done',access:rep.access,score,required,decision_reason,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
+            const _doneBody={status:'done',access:rep.access,score,required,decision_reason,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})};
+            if (hofEnabled()) {
+              try {
+                _ensureHofDb(db);
+                const _hs = _hofSettings(db);
+                const _he = _hofElig({ session: row, access: rep.access, score, required, decision_reason, report: rj, effectiveMinScore: _hs.min_score, nowMs: hofNow() });
+                _doneBody.hof = { eligible: _he.eligible, min_score: _he.min_score, image_moderation: (typeof _hofOpts.imageModeration === 'boolean' ? _hofOpts.imageModeration : (typeof opts.hofImageModeration === 'boolean' ? opts.hofImageModeration : _hofImgMod())) };
+                if (_he.eligible) _doneBody.hof.claim = _hofMint({ sessionId: row.id, score, secret: hofSecret(), nowMs: hofNow() });
+              } catch {}
+            }
+            return sendJson(res,200,_doneBody);
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
           throw notFound('Session not found');
@@ -989,6 +1008,12 @@ export function createGameHandler(opts={}) {
         res.setHeader('Server-Timing', serverTiming([['factcheck',latencyMs],['total',latencyMs]]));
         return sendJson(res,200,{ seq: body.seq, checks: result.checks, interject: result.interject, kind: result.kind, cue: result.cue, latency_ms: latencyMs, degraded: result.degraded });
       }
+      if(rest.length===3 && ((rest[2]==='player'&&method==='PUT')||(rest[2]==='name'&&method==='POST'))){
+        if(!hofEnabled()) throw notFound();
+        const _hp = await import('../hof/player.js').catch(()=>null);
+        if(_hp?.handleHofPlayerRoute) return await _hp.handleHofPlayerRoute({req,res,db,ai,deps,opts,resolver,requireSession,checkExpensive:async(r)=>checkExpensive(r),mediaRoot,sessionId:rest[1],kind:rest[2],method,stepTimeoutMs,toApiError});
+        throw notFound();
+      }
       if(rest.length===3 && rest[2]==='speak' && method==='POST'){
         const erl=await checkExpensive(req);
         if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
@@ -996,8 +1021,11 @@ export function createGameHandler(opts={}) {
         const row=requireSession(sessionId);
         const body=await readJsonOptional(req,{required:true});
         for(const k of Object.keys(body)) if(k!=='kind') throw bad([{field:k,message:'unknown field'}]);
-        if(!['greeting','topic_reply','verdict'].includes(body.kind)) throw bad([{field:'kind',message:"must be one of 'greeting','topic_reply','verdict'"}]);
-        const text=getSessionLine(db, sessionId, body.kind);
+        const _hofKind = (body.kind==='ask_name'||body.kind==='name_react') && hofEnabled();
+        if(!['greeting','topic_reply','verdict','ask_name','name_react'].includes(body.kind)) throw bad([{field:'kind',message:"must be one of 'greeting','topic_reply','verdict','ask_name','name_react'"}]);
+        let text;
+        if(_hofKind){ const _sc=getScenario(db,row.scenario_id); const _md=await resolveModels(deps.models||opts.models).catch(()=>null); text=await _hofSpeakLine({db,kind:body.kind,scenario:_sc,sessionRow:row,ai,models:_md}).catch(()=>null); }
+        else text=getSessionLine(db, sessionId, body.kind);
         if(!text) throw notFound('No such line for this session');
         const tts = resolveTts();
         if (tts && typeof tts.synthesizeStream === 'function') {

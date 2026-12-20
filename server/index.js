@@ -9,6 +9,7 @@ import { notFound, sendError, sendJson } from './rules/http.js';
 import { DEFAULT_ADMIN_DIR, DEFAULT_PLAY_DIR, serveAdmin, serveFrontend, servePlay } from './static.js';
 import { initGameDb } from './game/db.js';
 import { createGameHandler } from './game/routes.js';
+import { createHofHandler } from './hof/routes.js';
 
 const HOST = '127.0.0.1';
 
@@ -71,7 +72,14 @@ export async function createServer(opts = {}) {
     greetingPool: opts.greetingPool, greetingPoolSize: opts.greetingPoolSize,
     greetingPoolConcurrency: opts.greetingPoolConcurrency, greetingPoolTimeoutMs: opts.greetingPoolTimeoutMs,
     greetingPoolBackoffBaseMs: opts.greetingPoolBackoffBaseMs, greetingPoolBackoffMaxMs: opts.greetingPoolBackoffMaxMs,
-    greetingPromptVersion: opts.greetingPromptVersion });
+    greetingPromptVersion: opts.greetingPromptVersion, hofEnabled: opts.hofEnabled, hofSecret: opts.hofSecret, hofSecretDir: opts.hofSecretDir, hofDataDir: opts.hofDataDir, hofImageModeration: opts.hofImageModeration, hof: opts.hof });
+  const hof = createHofHandler({ db, adminToken, corsOrigins: cors.corsOrigins,
+    enabled: opts.hofEnabled ?? opts.hof?.enabled,
+    secret: opts.hofSecret ?? opts.hof?.secret, secretDir: opts.hofSecretDir ?? opts.hof?.secretDir,
+    dataDir: opts.hofDataDir ?? opts.hof?.dataDir, photosDir: opts.hofPhotosDir ?? opts.hof?.photosDir,
+    processPhoto: opts.hofProcessPhoto ?? opts.hof?.processPhoto ?? deps?.processPhoto,
+    now: opts.hofNow ?? opts.hof?.now, authFailureLimiter: opts.hofAuthFailureLimiter,
+    imageModeration: opts.hofImageModeration ?? opts.hof?.imageModeration });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -95,6 +103,8 @@ export async function createServer(opts = {}) {
         res.setHeader('Cache-Control', 'no-store');
         const handled = await game.handle(req, res, pathname, urlObj);
         if (handled || res.writableEnded || res.headersSent) return;
+        const hofHandled = await hof.handle(req, res, pathname, urlObj);
+        if (hofHandled || res.writableEnded || res.headersSent) return;
         return await api.handle(req, res, pathname);
       }
       if (serveAdmin(req, res, pathname, adminDir)) return;
@@ -128,11 +138,12 @@ export async function createServer(opts = {}) {
   const actualPort = server.address().port;
   let closed=false;
   return {
-    server, db, port: actualPort, url: `http://${HOST}:${actualPort}`, game, greetingPool: game.greetingPool,
+    server, db, port: actualPort, url: `http://${HOST}:${actualPort}`, game, hof, greetingPool: game.greetingPool,
     sweepNow: () => game.sweepNow(),
     close: async () => {
       if (closed) return; closed=true;
       try { await game.close(); } catch {}
+      try { await hof.close(); } catch {}
       await new Promise((resolve) => {
         server.closeAllConnections?.();
         server.close(() => { try{db.close();}catch{} resolve(); });

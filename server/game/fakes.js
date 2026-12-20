@@ -19,6 +19,23 @@ const FAKE_GREETINGS = [
   'Step up, step up. Give me your topic and convince me you are its number one fan.',
 ];
 
+// Hall of Fame photo fake (hof-media interface): processPhoto(buf,{maxBytes})
+// -> {jpeg, sha256, width, height}; throws PhotoError-shaped {code,status}.
+export function createFakePhotoProcessor(over = {}) {
+  return async function processPhoto(buf, { maxBytes = 400 * 1024 } = {}) {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+    if (b.length > maxBytes) { const e = new Error('photo too large'); e.code = 'payload_too_large'; e.status = 413; throw e; }
+    if (!b.length || !(b[0] === 0xff && b[1] === 0xd8 || (b[0] === 0x89 && b[1] === 0x50) || (b.subarray(0, 4).toString('ascii') === 'RIFF'))) {
+      const e = new Error('not an image'); e.code = 'unsupported_media_type'; e.status = 415; throw e;
+    }
+    if (over.fail) { const e = new Error('invalid'); e.code = over.failCode || 'validation_failed'; e.status = 400; throw e; }
+    const { createHash } = await import('node:crypto');
+    const jpeg = over.jpeg ? Buffer.from(over.jpeg) : Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), b.subarray(0, 64), Buffer.from([0xff, 0xd9])]);
+    return { jpeg, sha256: createHash('sha256').update(jpeg).digest('hex'), width: 512, height: 512 };
+  };
+}
+export const fakeProcessPhoto = createFakePhotoProcessor();
+
 // Deterministic live-factcheck fake (schema 'live_factcheck', short keys t/v/x/k).
 // Rules are keyword-based so offline tests need no key; exact markers
 // FAKE_WRONG / FAKE_SUPPORTED / FAKE_DOUBTFUL force a verdict.
@@ -60,6 +77,14 @@ export function createFakeAi({ topic, respond, factcheck } = {}) {
         }
         const m2 = input.match(/<<SNIPPET>>\s*([\s\S]*?)\s*<<END SNIPPET>>/);
         const obj = { c: fakeFactcheckChecks(m2 ? m2[1] : input) };
+        return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
+      if (schemaName === 'ask_name') {
+        const obj = { line: "Welcome in — what's your name tonight?" };
+        return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
+      }
+      if (schemaName === 'name_react') {
+        const obj = { line: 'Nice name. The rope approves.' };
         return { text: JSON.stringify(obj), json: obj, usage:{input_tokens:10,output_tokens:5}, latency_ms:1, model:args.model||'gpt-6-luna' };
       }
       if (schemaName === 'topic_and_reply') {
@@ -172,6 +197,7 @@ export function createFakeDeps(over = {}) {
     };
     deps.tts.getStreamMeta = () => ({ provider: 'openai', codec: 'pcm', contentType: 'audio/pcm', sampleRate: 24000, channels: 1 });
   }
+  deps.processPhoto = over.processPhoto || createFakePhotoProcessor();
   if(over.saveBody) deps.saveBody=over.saveBody;
   if (over.factcheckNow) deps.factcheckNow = over.factcheckNow;
   if (over.factcheckTimeoutMs != null) deps.factcheckTimeoutMs = over.factcheckTimeoutMs;

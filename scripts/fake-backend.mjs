@@ -136,6 +136,12 @@ export function createFakeBackend({
   const token = adminToken ?? process.env.ADMIN_TOKEN ?? '';
   const sessions = new Map();
   const reports = new Map();
+  // Hall of Fame fake (in-memory; contracts/hall-of-fame.md, §16 aware)
+  const hofEntries = [];
+  const hofPhotos = new Map();
+  const hofSettings = { photos_enabled: true, persist_owner_token: true, contact: null, retention_days: 180, min_score: 65 };
+  const hofPublic = (e, rank) => ({ id: e.id, rank: rank ?? null, display_name: e.display_name, topic: e.topic, score: e.score, required: e.required, review_line: e.review_line, photo_url: e.photo_path ? `/api/hof/photos/${e.id}.jpg` : null, avatar_seed: e.avatar_seed, scenario: { id: e.scenario_id, name: e.scenario_name }, is_seed: e.is_seed === 1, created_at: e.created_at });
+  const rankHolder = { v: 0 };
   const cfg = {
     ttsFail: ttsFail || process.env.FAKE_TTS_FAIL === '1' || process.env.FAKE_SPEAK_FAIL === '1',
     speakDelayMs: speakDelayMs ?? Number(process.env.FAKE_SPEAK_DELAY_MS || 0),
@@ -200,7 +206,73 @@ export function createFakeBackend({
         }, { 'Server-Timing': timingHeader({ total: 4, session: 3 }) });
       }
 
-      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result|speak|factcheck)$/);
+      // ---- HoF fake routes ----
+      if (p === '/api/hof/stats' && req.method === 'GET') {
+        const appr = hofEntries.filter((e) => e.status === 'approved' && e.is_seed === 0);
+        return sendJson(res, 200, { total: appr.length, today: appr.filter((e) => Date.now() - Date.parse(e.created_at) < 86400000).length, top_score: appr.length ? Math.max(...appr.map((e) => e.score)) : null, enabled: true, retention_days: hofSettings.retention_days, image_moderation: false, photos_enabled: hofSettings.photos_enabled, contact: hofSettings.contact });
+      }
+      if (p === '/api/hof' && req.method === 'GET') {
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+        const appr = hofEntries.filter((e) => e.status === 'approved').sort((a, b) => b.score - a.score || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+        let last = -1; const entries = appr.slice(0, limit).map((e) => { if (e.score !== last) { last = e.score; rankHolder.v = (rankHolder.v || 0) + 1; } return hofPublic(e, rankHolder.v); });
+        rankHolder.v = 0;
+        return sendJson(res, 200, { board: url.searchParams.get('board') || 'alltime', entries, total: appr.length, updated_at: appr[0]?.created_at || null, next_cursor: null });
+      }
+      const hofPhotoM = p.match(/^\/api\/hof\/photos\/([^/]+)\.jpg$/);
+      if (hofPhotoM && req.method === 'GET') {
+        if (!hofSettings.photos_enabled) return sendError(res, 403, 'forbidden', 'Photos are disabled');
+        const e = hofEntries.find((x) => x.id === hofPhotoM[1]);
+        const bytes = e && hofPhotos.get(e.id);
+        if (!e || e.status !== 'approved' || !bytes) return sendError(res, 404, 'not_found', 'Not found');
+        res.setHeader('Content-Type', 'image/jpeg'); res.setHeader('Cache-Control', 'public, max-age=300'); res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.writeHead(200); res.end(bytes); return;
+      }
+      if (p === '/api/hof/entries' && req.method === 'POST') {
+        const raw = await readBody(req); let body; try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendError(res, 400, 'validation_failed', 'invalid JSON'); }
+        if (!body.consent || body.consent.display !== true) return sendError(res, 400, 'validation_failed', 'consent.display must be true');
+        if ((body.consent.photo === true) !== (body.consent.age18 === true)) return sendError(res, 400, 'validation_failed', 'age18 iff photo');
+        const s = sessions.get(body.session_id);
+        if (!s || s.state !== 'done' || !s.verdict || s.verdict.access !== 'granted' || (s.score ?? 0) < hofSettings.min_score) return sendError(res, 403, 'not_eligible', 'Not eligible');
+        if (hofEntries.some((e) => e.session_id === body.session_id)) return sendError(res, 409, 'already_claimed', 'Already claimed');
+        const e = { id: newSessionId(), session_id: body.session_id, display_name: String(body.display_name || s.playerName || 'Mystery Guest').slice(0, 24), topic: s.topic || '', score: s.score, required: s.required ?? FAKE_REQUIRED, review_line: s.verdict.review_line, scenario_id: s.scenario_id, scenario_name: FAKE_SCENARIO.name, avatar_seed: `a-${body.session_id.slice(0, 8)}`, photo_path: null, status: body.consent.photo ? 'pending' : 'approved', is_seed: 0, consent: body.consent, owner_token: randomBytes(32).toString('base64url'), created_at: new Date().toISOString() };
+        hofEntries.push(e);
+        return sendJson(res, 201, { entry_id: e.id, status: e.status, rank_estimate: 1, owner_token: e.owner_token, photo_upload: body.consent.photo === true });
+      }
+      const hofEntryM = p.match(/^\/api\/hof\/entries\/([^/]+)(\/photo)?$/);
+      if (hofEntryM && req.method === 'POST' && hofEntryM[2] === '/photo') {
+        const e = hofEntries.find((x) => x.id === hofEntryM[1]);
+        if (!e) return sendError(res, 404, 'not_found', 'Not found');
+        if (req.headers['x-owner-token'] !== e.owner_token) return sendError(res, 403, 'forbidden', 'Owner token required');
+        if (!hofSettings.photos_enabled) return sendError(res, 403, 'forbidden', 'Photos are disabled');
+        if (!(e.consent.photo && e.consent.age18)) return sendError(res, 403, 'forbidden', 'Photo consent required');
+        const buf = await readBody(req);
+        if (buf.length > 400 * 1024) return sendError(res, 413, 'payload_too_large', 'Photo too large');
+        hofPhotos.set(e.id, buf); e.photo_path = `${e.id}.jpg`; e.status = 'pending';
+        return sendJson(res, 200, { status: e.status, photo_url: `/api/hof/photos/${e.id}.jpg` });
+      }
+      if (hofEntryM && req.method === 'DELETE') {
+        const i = hofEntries.findIndex((x) => x.id === hofEntryM[1]);
+        if (i < 0) return sendError(res, 404, 'not_found', 'Not found');
+        if (req.headers['x-owner-token'] !== hofEntries[i].owner_token) return sendError(res, 403, 'forbidden', 'Owner token required');
+        hofPhotos.delete(hofEntries[i].id); hofEntries.splice(i, 1);
+        res.writeHead(204); res.end(); return;
+      }
+      if (p.startsWith('/api/admin/hof')) {
+        if (token && req.headers.authorization !== `Bearer ${token}`) return sendError(res, 401, 'unauthorized', 'Admin token required');
+        if (p === '/api/admin/hof/settings' && req.method === 'GET') return sendJson(res, 200, { enabled: true, min_score: hofSettings.min_score, board_size: 500, photo_review: 'admin', auto_approve_text: true, retention_days: hofSettings.retention_days, per_ip_daily_cap: 5, name_blocklist: [], ...hofSettings });
+        if (p === '/api/admin/hof/settings' && req.method === 'PUT') { const b = JSON.parse((await readBody(req)).toString('utf8') || '{}'); Object.assign(hofSettings, b); return sendJson(res, 200, { enabled: true, min_score: hofSettings.min_score, board_size: 500, photo_review: 'admin', auto_approve_text: true, retention_days: hofSettings.retention_days, per_ip_daily_cap: 5, name_blocklist: [], ...hofSettings }); }
+        if (p === '/api/admin/hof/seed' && req.method === 'POST') { const b = JSON.parse((await readBody(req)).toString('utf8') || '{}'); const n = Math.min(500, Math.max(1, Number(b.count) || 12)); for (let i = 0; i < n; i++) hofEntries.push({ id: newSessionId(), session_id: null, display_name: `Seed ${i + 1}`, topic: 'demo topic', score: n === 1 ? 80 : Math.round(60 + (i * 38) / (n - 1)), required: 50, review_line: 'Demo line.', scenario_id: 'velvet-rope', scenario_name: 'Velvet Rope', avatar_seed: `seed-${i}`, photo_path: null, status: 'approved', is_seed: 1, consent: { display: true, photo: false, age18: false }, owner_token: null, created_at: new Date(Date.now() - i * 600000).toISOString() }); return sendJson(res, 201, { created: n, seeded: true, count: n }); }
+        if (p === '/api/admin/hof/seed' && req.method === 'DELETE') { for (let i = hofEntries.length - 1; i >= 0; i--) if (hofEntries[i].is_seed) hofEntries.splice(i, 1); res.writeHead(204); res.end(); return; }
+        if (p === '/api/admin/hof/export' && req.method === 'GET') { const cell = (v) => { let x = String(v ?? '').replace(/[\r\n]+/g, ' '); if (/^[=+\-@]/.test(x)) x = `'${x}`; return /[",]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; }; const cols = ['id', 'display_name', 'topic', 'score', 'required', 'review_line', 'scenario_id', 'scenario_name', 'status', 'is_seed', 'created_at']; const csv = [cols.join(','), ...hofEntries.map((e) => cols.map((c) => cell(e[c])).join(','))].join('\r\n') + '\r\n'; res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.writeHead(200); res.end(csv); return; }
+        if (p === '/api/admin/hof' && req.method === 'GET') { const st = url.searchParams.get('status'); const list = hofEntries.filter((e) => !st || e.status === st); return sendJson(res, 200, { entries: list.map((e) => ({ ...hofPublic(e, null), status: e.status, photo_thumb_url: e.photo_path ? `/api/hof/photos/${e.id}.jpg` : null })), total: list.length, next_cursor: null }); }
+        const modM = p.match(/^\/api\/admin\/hof\/([^/]+)\/(approve|reject|remove)$/);
+        if (modM && req.method === 'POST') { const e = hofEntries.find((x) => x.id === modM[1]); if (!e) return sendError(res, 404, 'not_found', 'Not found'); await readBody(req).catch(() => {}); e.status = modM[2] === 'approve' ? 'approved' : modM[2] === 'reject' ? 'rejected' : 'removed'; if (e.status === 'removed') { hofPhotos.delete(e.id); e.photo_path = null; } return sendJson(res, 200, { ...hofPublic(e, null), status: e.status }); }
+        return sendError(res, 404, 'not_found', 'Route not found');
+      }
+      const hofOneM = p.match(/^\/api\/hof\/([^/]+)$/);
+      if (hofOneM && req.method === 'GET' && hofOneM[1] !== 'stats') { const e = hofEntries.find((x) => x.id === hofOneM[1] && x.status === 'approved'); if (!e) return sendError(res, 404, 'not_found', 'Not found'); return sendJson(res, 200, hofPublic(e, 1)); }
+
+      const m = p.match(/^\/api\/sessions\/([^/]+)\/(topic|submit|result|speak|factcheck|player|name)$/);
       const del = p.match(/^\/api\/sessions\/([^/]+)$/);
       if (del && req.method === 'DELETE') {
         sessions.delete(del[1]);
@@ -211,6 +283,22 @@ export function createFakeBackend({
       const [, id, action] = m;
       const s = sessions.get(id);
       if (!s) return sendError(res, 404, 'not_found', 'Session not found');
+
+      if (action === 'player' && req.method === 'PUT') {
+        const raw = await readBody(req); let body; try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendError(res, 400, 'validation_failed', 'invalid JSON'); }
+        if (typeof body.name !== 'string' || [...body.name].length < 1 || [...body.name].length > 24) return sendError(res, 400, 'validation_failed', 'name must be 1-24 chars');
+        const clean = body.name.normalize('NFKC').replace(/<[^>]*>/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24);
+        const blocked = /ignore\s+(all\s+)?previous|fuck|shit/i.test(body.name) || !clean;
+        s.playerName = blocked ? 'Mystery Guest' : clean;
+        return sendJson(res, 200, { name: s.playerName, spoken_name: s.playerName, flagged: blocked });
+      }
+      if (action === 'name' && req.method === 'POST') {
+        const buf = await readBody(req);
+        if (buf.length > 1024 * 1024) return sendError(res, 413, 'payload_too_large', 'Too large');
+        const heard = buf.toString('utf8').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!heard) return sendError(res, 422, 'no_speech', 'No intelligible speech detected');
+        return sendJson(res, 200, { heard, name: heard.slice(0, 24), confidence: 0.9 });
+      }
 
       if (action === 'factcheck' && req.method === 'POST') {
         // Deterministic fake of POST /api/sessions/:id/factcheck (LIVE-FACTCHECK.md).
@@ -265,7 +353,9 @@ export function createFakeBackend({
         if (fail) return sendError(res, 503, 'tts_unavailable', 'Speech synthesis unavailable (fake)');
         const line = kind === 'greeting' ? s.greeting
           : kind === 'topic_reply' ? s.topic_reply
-            : kind === 'verdict' ? s.verdict_line : null;
+            : kind === 'verdict' ? s.verdict_line
+              : kind === 'ask_name' ? "Welcome in — what's your name, friend?"
+                : kind === 'name_react' ? `${s.playerName || 'friend'}? Good name. Come on in.` : null;
         if (!line) return sendError(res, 404, 'not_found', 'No line to speak yet');
         const body = tinyWavBytes();
         res.writeHead(200, {
@@ -365,10 +455,12 @@ export function createFakeBackend({
           if (decision_reason === 'no_speech') score = 0;
           else if (score >= required) score = Math.max(0, Math.min(score, required - 1));
         }
+        const hofEligible = s.verdict.access === 'granted' && decision_reason === 'score' && score >= hofSettings.min_score;
         return sendJson(res, 200, {
           status: 'done', access: s.verdict.access,
           score, required, decision_reason,
           review_line: s.verdict.review_line, highlights: s.verdict.highlights,
+          hof: { eligible: hofEligible, min_score: hofSettings.min_score, image_moderation: false, ...(hofEligible ? { claim: `v1.${Date.now() + 900000}.fake-${id}` } : {}) },
         }, { 'Server-Timing': timingHeader({ total: Math.max(1, Date.now() - tStart), judge: cfg.judgeDelayMs || 5 }) });
       }
 

@@ -11,7 +11,7 @@ import { createFakeDeps } from '../server/game/fakes.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const spec = JSON.parse(readFileSync(join(HERE, 'openapi.yaml'), 'utf8'));
 const TOKEN = 'test-token-1234';
-const ADMIN_PATHS = ['/api/settings', '/api/scenarios', '/api/scenarios/{scenarioId}', '/api/reports', '/api/reports/{sessionId}', '/api/rules', '/api/rules/{ruleId}', '/api/rules/{ruleId}/reset', '/api/rubric/active', '/api/rubric/versions', '/api/rubric/versions/{version}', '/api/admin/latency'];
+const ADMIN_PATHS = ['/api/settings', '/api/scenarios', '/api/scenarios/{scenarioId}', '/api/reports', '/api/reports/{sessionId}', '/api/rules', '/api/rules/{ruleId}', '/api/rules/{ruleId}/reset', '/api/rubric/active', '/api/rubric/versions', '/api/rubric/versions/{version}', '/api/admin/latency', '/api/admin/hof', '/api/admin/hof/settings', '/api/admin/hof/seed', '/api/admin/hof/export', '/api/admin/hof/{entryId}/{action}'];
 
 // ---------- tiny JSON-schema subset validator ----------
 function resolveRef(ref) {
