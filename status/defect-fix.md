@@ -65,7 +65,7 @@ At both topic commits (~lines 650 and 724, before the UPDATE transaction):
 +++ b/server/game/routes.js
 +import { createAuthFailureLimiter, clientIp } from './limits.js'; // clientIp already imported in this file
 +export const authFailureLimiter = createAuthFailureLimiter(); // near other limiters (~line 222)
- // both admin gates (lines 856 and 862):
+ // both admin gates (lines 958 and 964 after the #52 merge; 856/862 before it):
 -      if(!isAuthorized(req,adminToken)){ await discardBody(req).catch(()=>{}); throw unauthorized(); }
 +      { const _lock=authFailureLimiter.check(clientIp(req));
 +        if(!_lock.ok){ res.setHeader('Retry-After',String(_lock.retryAfter)); await discardBody(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many failed attempts'); } }
@@ -93,7 +93,8 @@ and in `setCors`, skip setting `Access-Control-Allow-Origin` when the helper ret
   dropped — validate against `safeTranscript`, not the original (`server/scoring/rules.js`).
 
 ## Verification
-- `env -u OPENAI_API_KEY npm test` → 585 tests, 580 pass, 0 fail, 5 todo (2 new CR-17/18).
+- `env -u OPENAI_API_KEY npm test` → (pre-#52-merge) 585/580/0/5; final after merging
+  origin/main #52–#54: 623 tests, 619 pass, 0 fail, 4 todo (2 new CR-17/18 todos).
 - Flaky files 5×: `node --test "qa/chaos/*.test.mjs" "qa/review2/*.test.mjs" "qa/review/*.test.mjs"`
   → 5/5 runs: 70 tests, 67 pass, 0 fail, 3 todo each.
 
