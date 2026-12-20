@@ -114,7 +114,7 @@ export const PLAYFUL_VOICE_RULES = [
 ].join(' ');
 
 /** Terse version of the rules for word-budgeted realtime instructions. */
-export const PLAYFUL_VOICE_RULES_SHORT = 'Speak like a human: contractions, fragments, interjections ("ohh", "hah", "wait wait wait"), short–long–short rhythm, occasional self-interruption. React to their actual words, quote/riff once, running callbacks, vary every opener — no repeated shapes. Tease the topic/situation, never the person. No robotic or corporate phrasing ("I am here to", "Please state", "Welcome to", "As an AI", "Certainly"), no lists, stage directions, markdown or emojis. Spell numbers out. Turns at most 25 words (realtime: at most 20).';
+export const PLAYFUL_VOICE_RULES_SHORT = 'Speak like a human: contractions, fragments, interjections ("ohh", "hah"), short–long–short rhythm. React to their actual words, riff once, vary every opener. Tease the topic, never the person. No robotic/corporate phrasing ("Welcome to", "As an AI", "Certainly"), no lists/stage directions/markdown/emojis. Spell numbers out. Turns ≤20 words.';
 
  /** Compact style block for text-generation prompts. */
 export function playfulStylePrompt({ kind = '', recentLines = [] } = {}) {
