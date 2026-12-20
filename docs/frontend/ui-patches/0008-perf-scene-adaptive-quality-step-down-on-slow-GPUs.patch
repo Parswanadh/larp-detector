@@ -1,7 +1,7 @@
 From dd2dffa55c2c04da091e619cb876c75a3ac07d70 Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:01:12 +0530
-Subject: [PATCH 08/19] perf(scene): adaptive quality step-down on slow GPUs
+Subject: [PATCH 08/20] perf(scene): adaptive quality step-down on slow GPUs
 
 ---
  client/src/game/scenes/NightclubScene.tsx | 24 +++++++++++++++++++++++

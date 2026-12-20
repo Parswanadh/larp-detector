@@ -1,7 +1,7 @@
 From 1551ad9968c7e42ee7cf62ee4ed0220eb7bbbf82 Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:23:13 +0530
-Subject: [PATCH 14/19] feat(ui): bouncer-reacts eyebrow state for live
+Subject: [PATCH 14/20] feat(ui): bouncer-reacts eyebrow state for live
  fact-check interjections
 
 ---

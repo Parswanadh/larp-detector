@@ -1,7 +1,7 @@
 From c1cdc8c5aeb48e7615e8732af89b1a6916419600 Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:00:59 +0530
-Subject: [PATCH 07/19] fix(scene): lift neon sign above landing hero (no
+Subject: [PATCH 07/20] fix(scene): lift neon sign above landing hero (no
  overlap with title)
 
 ---

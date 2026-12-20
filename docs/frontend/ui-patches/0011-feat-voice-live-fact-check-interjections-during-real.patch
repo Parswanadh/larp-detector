@@ -1,7 +1,7 @@
 From d66eb4b3a414ced5eb3268a1fa704e95727ceba5 Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:06:01 +0530
-Subject: [PATCH 11/19] feat(voice): live fact-check interjections during
+Subject: [PATCH 11/20] feat(voice): live fact-check interjections during
  realtime pitch
 
 Pure liveFactCheck state machine (throttle 3.5s, hold 6s, cooldown 10s,

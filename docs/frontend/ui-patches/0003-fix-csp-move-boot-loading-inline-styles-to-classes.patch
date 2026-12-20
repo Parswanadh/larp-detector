@@ -1,7 +1,7 @@
 From c5e0b12125e2a76313f27cf05db595e368869718 Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 17:54:41 +0530
-Subject: [PATCH 03/19] fix(csp): move boot/loading inline styles to classes
+Subject: [PATCH 03/20] fix(csp): move boot/loading inline styles to classes
 
 ---
  client/index.html           | 12 ++++++------

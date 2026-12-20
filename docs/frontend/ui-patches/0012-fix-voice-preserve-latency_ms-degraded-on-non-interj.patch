@@ -1,7 +1,7 @@
 From 10b7f565cfe5c2024550d3d760ebb2908b8dbbdc Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:16:17 +0530
-Subject: [PATCH 12/19] fix(voice): preserve latency_ms/degraded on
+Subject: [PATCH 12/20] fix(voice): preserve latency_ms/degraded on
  non-interject factcheck responses
 
 ---

@@ -1,7 +1,7 @@
 From 70f13a11c8c1724d7b5ac4324c110fa6f7a5eddc Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:00:47 +0530
-Subject: [PATCH 06/19] fix(verdict): scrim + tame door glow, flow sequence
+Subject: [PATCH 06/20] fix(verdict): scrim + tame door glow, flow sequence
  tests
 
 ---

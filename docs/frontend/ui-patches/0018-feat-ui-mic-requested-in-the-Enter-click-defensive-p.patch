@@ -1,7 +1,7 @@
 From 4e38c28f4ef1a2fb94cc85b1de12edaac6df74bd Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 18:35:59 +0530
-Subject: [PATCH 18/19] feat(ui): mic requested in the Enter click, defensive
+Subject: [PATCH 18/20] feat(ui): mic requested in the Enter click, defensive
  persona facts (Briefing), friendly mic copy
 
 ---

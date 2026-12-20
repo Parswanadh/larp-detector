@@ -1,7 +1,7 @@
 From 4427a3756febfc141d3c0b540005f4f6012e2f2e Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 17:56:02 +0530
-Subject: [PATCH 04/19] perf+flow: lazy memo 3D scene, ref-based mic meter,
+Subject: [PATCH 04/20] perf+flow: lazy memo 3D scene, ref-based mic meter,
  session-line nudges, persona labels, playful copy, skip
 
 ---

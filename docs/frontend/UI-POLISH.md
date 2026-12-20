@@ -27,6 +27,8 @@ Root causes found (by reading + measuring) and fixed:
 
 Not changed / known: GSAP stagger entrances still use y/opacity (compositor-friendly). Verdict screen CLS ≈ 0.15 (stagger content appearing) — acceptable, not fixed. I did **not** add React Profiler counters; "0 renders" for the meter follows from the code (no state), not from a counter.
 
+**Noise warning:** the final 3D run (after the exposure/lighting commits, machine shared with other agents) measured only 7–10 fps / p95 117–183 ms; the earlier run on the same code path minus lights measured 13–17 fps. Software-GL numbers swing ±40 % with host load and the extra lights; the baseline (6–7 fps) was measured under similar load. Treat the 2× as directional. 3D mean luminance (HUD included) in that run: 10–12 % (landing…judging), denied verdict 5.9 % (dark scrim by design; text contrast ≥ 13:1).
+
 ## 2. Questioning wiring — mis-wirings found and fixed
 
 * Nudge after local `no_speech` and after a server `422 no_speech` re-asked using the **legacy `scenario.script.ask_topic/intro`** (static text, no audio from the server). Now re-asks with the **session's own generated greeting** via `speak {kind:'greeting'}` (cached TTS), caption = same text.

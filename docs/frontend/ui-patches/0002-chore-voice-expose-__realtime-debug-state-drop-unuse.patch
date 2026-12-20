@@ -1,7 +1,7 @@
 From 00f94b220b3900a034792517ec706dd681461fee Mon Sep 17 00:00:00 2001
 From: Parswanadh <balchaparshu@gmail.com>
 Date: Sun, 20 Dec 2026 17:54:12 +0530
-Subject: [PATCH 02/19] chore(voice): expose __realtime debug state, drop
+Subject: [PATCH 02/20] chore(voice): expose __realtime debug state, drop
  unused verdict ref
 
 ---
