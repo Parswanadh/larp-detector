@@ -111,8 +111,10 @@ describe('openapi.yaml structural sanity', () => {
     }
   });
   test('documented routes cover required set', () => {
-    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}/speak', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
+    for (const p of ['/api/health', '/api/scenarios/random', '/api/sessions', '/api/sessions/{sessionId}/topic', '/api/sessions/{sessionId}/submit', '/api/sessions/{sessionId}/result', '/api/sessions/{sessionId}/speak', '/api/sessions/{sessionId}/realtime', '/api/sessions/{sessionId}', '/api/settings', '/api/scenarios', '/api/reports', '/api/rules', '/api/rubric/active', '/api/rubric/versions']) assert.ok(spec.paths[p], `missing ${p}`);
     assert.ok(spec.components.schemas.SpeakRequest, 'missing SpeakRequest');
+    assert.ok(spec.components.schemas.RealtimeResponse, 'missing RealtimeResponse');
+    assert.ok(spec.components.schemas.JsonTopicRequest, 'missing JsonTopicRequest');
     for (const s of ['Rule', 'PublicScenario', 'AdminScenario', 'Report', 'ClaimCheck', 'RuleScore', 'Error']) assert.ok(spec.components.schemas[s], `missing schema ${s}`);
   });
   test('clip bodies list each allowed media type individually', () => {
@@ -183,6 +185,7 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     assert.ok(done, 'result never finished');
     assert.equal(done.json.status, 'done');
     assert.equal(typeof done.json.score, 'number'); assert.equal(typeof done.json.required, 'number');
+    assert.equal(typeof done.json.voice_cue, 'string'); assert.ok(done.json.voice_cue.length <= 400); assert.match(done.json.voice_cue, /ACCESS (GRANTED|DENIED)/);
     assert.ok(done.headers.get('server-timing'), 'result Server-Timing');
   });
   test('POST speak returns audio/mpeg for held greeting/verdict lines', async () => {
@@ -227,6 +230,20 @@ describe('openapi conformance vs real server (fakes, offline)', () => {
     const active = await call('GET', '/api/rubric/active');
     assert.equal(active.status, 200, active.text);
     assertValid(active.json, responseSchema('/api/rubric/active', 'get', 200), 'rubric active');
+  });
+  test('POST realtime mints ephemeral secret (fake) + JSON topic path', async () => {
+    const created = await call('POST', '/api/sessions', { token: null, body: {} });
+    assert.equal(created.status, 201, created.text);
+    const sid = created.json.session_id;
+    const rt = await call('POST', `/api/sessions/${sid}/realtime`, { token: null, body: {} });
+    assert.equal(rt.status, 200, rt.text);
+    assertValid(rt.json, responseSchema('/api/sessions/{sessionId}/realtime', 'post', 200), 'realtime mint');
+    assert.equal(rt.json.session_hints.turn_detection.type, 'semantic_vad');
+    assert.ok(rt.json.client_secret.value.startsWith('ek_'));
+    const jt = await call('POST', `/api/sessions/${sid}/topic`, { token: null, body: { topic: 'database indexes', source: 'realtime' } });
+    assert.equal(jt.status, 200, jt.text);
+    assertValid(jt.json, responseSchema('/api/sessions/{sessionId}/topic', 'post', 200), 'json topic');
+    assert.equal(jt.json.topic, 'database indexes');
   });
   test('DELETE /api/sessions/{id} 204 idempotent, then result 404', async () => {
     const del = await call('DELETE', `/api/sessions/${sessionId}`, { token: null });

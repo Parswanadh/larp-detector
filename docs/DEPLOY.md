@@ -63,6 +63,11 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `RATE_LIMIT_PER_MIN` | `120` | General public-route limit per IP per minute (`server/game/limits.js`). |
 | `EXPENSIVE_RATE_LIMIT` | `20` | `topic`/`submit`/`speak` limit per IP per minute. Raise for a venue (many players share one NAT IP). |
 | `TTS_MODEL` / `TTS_VOICE` / `TTS_TIMEOUT_MS` | `gpt-4o-mini-tts` / `marin` / `6000` | Voice TTS for `POST …/speak` (server-held lines only). |
+| `REALTIME_ENABLED` | unset (enabled) | Set `0` to disable `POST …/realtime` ephemeral minting (clients fall back to clip voice; returns `503 realtime_unavailable`). |
+| `REALTIME_MODEL` | `gpt-realtime-2.1-mini` | OpenAI Realtime speech-to-speech model for the minted session (verified live 2026-12-20). |
+| `REALTIME_VOICE` | `marin` | Realtime output voice baked into the minted session. |
+| `REALTIME_TRANSCRIPTION_MODEL` | `gpt-4o-mini-transcribe` | Input-audio transcription model in the minted realtime session (live transcripts). |
+| `REALTIME_TIMEOUT_MS` | `3000` | Hard budget for the server-side mint call; timeout → `503 realtime_unavailable`. |
 | `TTS_CACHE_MAX_ENTRIES` / `TTS_CACHE_MAX_BYTES` | `200` / `33554432` | In-memory TTS LRU cache caps. |
 | `WARM_INTERVAL_MS` | `45000` (`0` disables) | Periodic fast-model keep-warm interval (also warmed at startup + session create). |
 | `RESULT_RATE_LIMIT_PER_MIN` | `600` | `GET /api/sessions/:id/result` polling bucket per IP per minute (its own bucket, separate from the general limit). |

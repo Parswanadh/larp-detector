@@ -29,7 +29,8 @@ views etc. do — the frontend never calls them.)
 GET  /api/scenarios/random                      -> public scenario (script + optional character_card)
 POST /api/sessions {scenario_id?}               -> 201 {session_id, scenario_id, expires_at, greeting}
 POST /api/sessions/:id/speak {kind}             -> 200 audio/mpeg (server-held line; 503 tts_unavailable -> fall back to text)
-POST /api/sessions/:id/topic    (raw clip 1)    -> 200 {topic, bouncer_line}
+POST /api/sessions/:id/realtime                 -> 200 {client_secret, model, session_hints, webrtc_url} (optional realtime voice; 503 realtime_unavailable -> clip pipeline)
+POST /api/sessions/:id/topic    (raw clip 1, or JSON {topic,source:"realtime"}) -> 200 {topic, bouncer_line}
 POST /api/sessions/:id/submit   (raw clip 2)    -> 202 {status:"processing"}
 GET  /api/sessions/:id/result                   -> poll until done/error
 DELETE /api/sessions/:id                        -> 204 (discard; idempotent)
@@ -63,7 +64,17 @@ DELETE /api/sessions/:id                        -> 204 (discard; idempotent)
    (`highlights` has 0–3 short strings), or `200 {status:"error", message}` if judging failed.
    `Cache-Control: no-store` is sent on **all** `/api/*` responses, not only result. Show `review_line` as the bouncer's verdict;
    open/close the doors on `access`.
-6. **Discard / replay.** `DELETE /api/sessions/:id` → `204` always (idempotent). Call it when the
+6. **Realtime voice (optional, additive — `contracts/realtime-api.md`).** `POST /api/sessions/:id/realtime`
+   mints a short-lived OpenAI Realtime secret (persona baked in server-side; the long-lived key never
+   reaches the browser; max 3 mints/session). Connect browser↔OpenAI over WebRTC
+   (`webrtc_url`) with it; handle the model's `set_topic({topic})` / `start_pitch()` tool calls on the
+   data channel, posting the topic via `POST …/topic` JSON (`{"topic":"…","source":"realtime"}`,
+   sanitised server-side, no STT). Mute the bouncer during the pitch with `session.update`
+   (`turn_detection.create_response=false`), restore it after `/submit`, and on `done` send
+   result's `voice_cue` as `response.create` instructions so it announces the real decision.
+   Measured first-audio p50 ≈0.97 s vs ≈2.45 s topic text + TTS on the clip path
+   (`qa/latency/realtime/RESULTS.md`). On `503 realtime_unavailable`, fall back to steps 3–5.
+7. **Discard / replay.** `DELETE /api/sessions/:id` → `204` always (idempotent). Call it when the
    player discards, closes, or starts a new game from a finished one. It deletes the session and
    everything attached to it (privacy, below).
 

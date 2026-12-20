@@ -368,7 +368,7 @@
       "post": {
         "operationId": "submitTopic",
         "summary": "Submit topic clip (public)",
-        "description": "May be called again while status is `created`/`topic_done` (overwrites). `422 no_speech` if fewer than 1 intelligible word.",
+        "description": "Raw clip bytes OR (additive, contracts/realtime-api.md) application/json {topic, source:'realtime'} sanitised, no STT/ffmpeg. May be called again while created/topic_done (overwrites). 422 no_speech if fewer than 1 intelligible word (audio path).",
         "parameters": [
           {
             "name": "sessionId",
@@ -430,6 +430,11 @@
               "schema": {
                 "type": "string",
                 "format": "binary"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonTopicRequest"
               }
             }
           }
@@ -2822,6 +2827,156 @@
           }
         }
       }
+    },
+    "/api/sessions/{sessionId}/realtime": {
+      "post": {
+        "operationId": "mintRealtimeSession",
+        "summary": "Mint ephemeral realtime secret (public)",
+        "description": "Server mints a short-lived OpenAI realtime client secret with persona baked in; long-lived key never leaves server. Max 3 mints/session. 503 realtime_unavailable -> fall back to clip pipeline. See contracts/realtime-api.md.",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "22+ char url-safe session id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Ephemeral realtime client secret minted.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RealtimeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (`not_found`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: session already submitted (`already_submitted`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Session expired (`gone`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (`rate_limited`, expensive bucket; also 429 at 3 mints/session).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Realtime unavailable (`realtime_unavailable`) - client falls back to the clip pipeline.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (`internal_error`).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "operationId": "optionsSessionRealtime",
+        "summary": "CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "Preflight accepted.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "$ref": "#/components/headers/CorsAllowOrigin"
+              },
+              "Access-Control-Allow-Methods": {
+                "$ref": "#/components/headers/CorsAllowMethods"
+              },
+              "Access-Control-Allow-Headers": {
+                "$ref": "#/components/headers/CorsAllowHeadersPublic"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2940,7 +3095,9 @@
               "ai_unavailable",
               "internal_error",
               "timeout",
-              "busy"
+              "busy",
+              "realtime_unavailable",
+              "tts_unavailable"
             ]
           },
           "message": {
@@ -3426,7 +3583,8 @@
           "score",
           "required",
           "review_line",
-          "highlights"
+          "highlights",
+          "voice_cue"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3465,6 +3623,11 @@
             "minimum": 0,
             "maximum": 100,
             "description": "Minimum score to be let in = 100 - access_threshold (threshold snapshot used for judging)."
+          },
+          "voice_cue": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "Server-authored instruction for a realtime model to announce the server-made decision (contracts/realtime-api.md). Built only from access/score/required + sanitised review_line."
           }
         }
       },
@@ -4313,6 +4476,97 @@
               "topic_reply",
               "verdict"
             ]
+          }
+        }
+      },
+      "JsonTopicRequest": {
+        "type": "object",
+        "required": [
+          "topic"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Raw topic text (sanitised server-side to <=60 chars)."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "realtime"
+            ]
+          }
+        }
+      },
+      "RealtimeResponse": {
+        "type": "object",
+        "required": [
+          "client_secret",
+          "model",
+          "session_hints",
+          "webrtc_url"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client_secret": {
+            "type": "object",
+            "required": [
+              "value",
+              "expires_at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expires_at": {
+                "type": "integer"
+              }
+            }
+          },
+          "model": {
+            "type": "string"
+          },
+          "session_hints": {
+            "$ref": "#/components/schemas/RealtimeSessionHints"
+          },
+          "webrtc_url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "RealtimeSessionHints": {
+        "type": "object",
+        "required": [
+          "turn_detection",
+          "tools"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "turn_detection": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "eagerness": {
+                "type": "string"
+              }
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "voice": {
+            "type": "string"
           }
         }
       }
