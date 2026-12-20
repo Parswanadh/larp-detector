@@ -87,7 +87,7 @@ export async function generateGreeting({ ai, scenario, models, timeoutMs = 2500 
       instructions: 'You are a casual nightclub bouncer character. Write ONE short spoken greeting (max 35 words) in this persona style, that also asks the player what their topic is. Plain text only, no markup, no URLs. Do not decide access.',
       input: `Persona style:\n${personaStyle(scenario)}\n\nWrite the greeting now.`,
       reasoning_effort: 'none',
-      max_output_tokens: 90,
+      max_output_tokens: 70,
       signal: controller.signal,
     }), timeoutMs);
     controller.abort();
@@ -115,7 +115,7 @@ export async function extractTopicAndReply({ ai, transcript, scenario, models, t
       input: `Persona style:\n${personaStyle(scenario)}\n\n<<TRANSCRIPT>>\n${neutraliseDelimiters(transcript)}\n<<END TRANSCRIPT>>`,
       schema: { name: 'topic_and_reply', schema },
       reasoning_effort: 'none',
-      max_output_tokens: 160,
+      max_output_tokens: 100,
       signal: controller.signal,
     }), timeoutMs);
     controller.abort();
@@ -150,7 +150,7 @@ export async function generateReviewLines({ ai, transcript, topic, scenario, mod
       input: `Persona style:\n${personaStyle(scenario)}\nTopic: ${neutraliseDelimiters(topic).slice(0, 120)}\n\n<<TRANSCRIPT>>\n${neutraliseDelimiters(transcript)}\n<<END TRANSCRIPT>>`,
       schema: { name: 'review_lines', schema },
       reasoning_effort: 'none',
-      max_output_tokens: 180,
+      max_output_tokens: 130,
       signal: controller.signal,
     }), timeoutMs);
     controller.abort();

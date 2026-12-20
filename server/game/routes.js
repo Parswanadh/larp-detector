@@ -520,7 +520,7 @@ export function createGameHandler(opts={}) {
             const score=100-Math.round(bluff);
             const required=100-thUsed;
             const tm=rj.timings_ms||{};
-            res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',(tm.claims||0)+(tm.rules||0)],['total',tm.total||0]]));
+            res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
             return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[]});
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
@@ -563,7 +563,22 @@ export function createGameHandler(opts={}) {
           // ffmpeg extract is needless work there. Video clips still go through
           // extractAudio with its protocol-whitelist/size caps unchanged.
           const ct=String(saved.contentType||req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
-          const isAudioOnly = ct.startsWith('audio/') && Number(saved.bytes||0) <= 5*1024*1024 && !deps.forceExtract;
+          // Sniff container magic so the fast path only skips ffmpeg for REAL
+          // audio bytes (webm/wav/ogg/mp3/mp4). Non-media bytes fall through to
+          // extractAudio, preserving its error contract (and injected test fakes).
+          let magicOk=false;
+          if (ct.startsWith('audio/') && Number(saved.bytes||0) <= 5*1024*1024 && !deps.forceExtract) {
+            try {
+              const { readFile } = await import('node:fs/promises');
+              const fh = await readFile(filePath); const h = fh.subarray(0, 16);
+              magicOk = (h[0]===0x1a&&h[1]===0x45&&h[2]===0xdf&&h[3]===0xa3) // webm/matroska
+                || h.subarray(0,4).toString('ascii')==='RIFF' // wav
+                || h.subarray(0,4).toString('ascii')==='OggS' // ogg/opus
+                || h.subarray(0,3).toString('ascii')==='ID3' || (h[0]===0xff && (h[1]&0xe0)===0xe0) // mp3
+                || h.subarray(4,8).toString('ascii')==='ftyp'; // mp4/m4a
+            } catch { magicOk=false; }
+          }
+          const isAudioOnly = magicOk;
           let audioPath=filePath;
           if(isAudioOnly){ dExtract=0; }
           else {
