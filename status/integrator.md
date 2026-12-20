@@ -1,6 +1,6 @@
 # status/integrator.md — integrator ledger (read this first after any compaction)
 
-Last updated: 2026-12-20 ~16:30 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
+Last updated: 2026-12-20 ~16:40 local. Timer (python, `/tmp/opencode/timer.py`, remaining secs in `/tmp/opencode/timer.left`): started 15:52:52, **deadline 16:52:52**.
 
 ## Goal
 Hackathon backend for the frontend team's game **"Bluff Your Way In"** (`context_revised.md` rev 2): scripted nightclub bouncer asks the player's topic → player answers (clip 1) → "start LARPing about {topic}" → player LARPs (clip 2) → backend judges (transcribe → claim verifier ‖ rubric scorer → server decides) → `granted|denied` + fixed-template review line. Admin dashboard edits the rubric (rules/weights), scenarios, access threshold, and views reports. Repo: https://github.com/Parswanadh/larp-detector (public). Local checkout `/home/parshu/projects/larp` (main). Worktrees in `/home/parshu/projects/larp-wt/<agent>`.
@@ -83,3 +83,11 @@ Other notes: expert/edge corpora: some section downloads were 429-blocked at cur
 - #28 fix-game: atomic submit claim, conditional topic commit, restart recovery, step/job timeouts (STEP_TIMEOUT_MS 45s / JOB_TIMEOUT_MS 120s), env rate limits + separate /result bucket (600/min/IP), JOB_CONCURRENCY default 4, additive `stage`/`queue_position`, cleanup-before-done, unhandledRejection log. Still open per its status: CR-12 sliding window limiter, CR-10 socket timeout, CR-14 threshold snapshot.
 - Running (deadlines): eval-runner 16:44 (YouTube eval on own temp server :8798), final-todos 16:38 (flip fixed `todo` tests in qa/review + qa/chaos), post-merge-qa 16:40 (e2e local + tunnel, blackbox security, N=8 burst, polling-bucket check), review-fixes 16:40 (second-pass review of #26–#28, docs/CODE-REVIEW-2.md, verdict 'safe to demo').
 - Merge order: final-todos, review-fixes, post-merge-qa (disjoint paths), then eval-runner. After that: PRD note v0.3→ results addendum, final `npm test`, push; hard stop 16:52:52.
+
+
+## UPDATE 16:40 — more merges; independent cross-check launched
+- Merged since 16:30: #29 final-todos (CR-01/02/08/13 todos flipped to real tests), #30 review-fixes (docs/CODE-REVIEW-2.md; no P0; verdict safe-to-demo with conditions), #31 post-merge-qa (live regression all PASS: e2e local+tunnel, blackbox 24/24, N=8 burst TTR p50 11.6 s / max 31.6 s, polling bucket OK), #32 fix-r2 (R2-01 single band impl, R2-02 stuck-processing watchdog; env STUCK_PROCESSING_MS). `npm test` now also globs `qa/*/*.test.mjs`: 446 tests, 442 pass, 0 fail, 4 documented todo (CR-12/10/14-style open items).
+- Supervised server restarted again at 16:33 on merged main (node.pid 278202); tunnel URL unchanged.
+- User asked (16:38) for an independent Muse Spark cross-check with video input. Catalogue has only `ollama-cloud/muse-spark-open` (no 1.3 label; video capability not listed). Launched agent `crosscheck` (blind transcript judging vs detector + manifest labels; first runs an honest capability probe on /tmp/opencode/e2e-cache/expert-video.webm; falls back to ffmpeg keyframes). Deadline 16:47. Owns qa/crosscheck/**.
+- Still open at this point: eval-runner PR (deadline 16:44; 27 clips fetched of 40 curated, 13 unavailable/rate-limited), crosscheck PR.
+- Secret scan of tracked files clean; secrets/, .env, data/ git-ignored; no media tracked. Untracked `reports/` and `research_notes/` pre-date the session (user's), left alone.
