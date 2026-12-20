@@ -322,3 +322,51 @@ blockquote.review-line { margin: 8px 0 0; padding: 10px 14px; border-left: 4px s
   main { padding: 10px; }
   th, td { padding: 8px; }
 }
+
+/* ===== Hall of Fame admin ===== */
+.badge.hof-badge { background: var(--accent-solid); color: #fff; border-color: transparent; margin-left: 6px; }
+.hof-summary dd { font-size: 1.6rem; }
+.hof-subtabs { margin-top: 4px; }
+.hof-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.hof-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px; display: grid; gap: 8px; align-content: start; overflow-wrap: anywhere;
+}
+.hof-card:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.hof-card.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.hof-card-head { display: flex; align-items: flex-start; gap: 10px; }
+.hof-thumb-btn { flex: none; width: 72px; height: 72px; padding: 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-2); cursor: zoom-in; }
+.hof-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hof-avatar {
+  flex: none; width: 72px; height: 72px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: 1.4rem; border: 1px solid var(--border);
+}
+.hof-name { font-weight: 700; overflow-wrap: anywhere; }
+.hof-demo-ribbon {
+  display: inline-block; background: var(--gold); color: #231a02; font-size: .68rem; font-weight: 800;
+  padding: 1px 7px; border-radius: 3px; letter-spacing: .06em; text-transform: uppercase; vertical-align: middle; margin-left: 6px;
+}
+.hof-meta { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
+.hof-review { margin: 0; padding: 8px 10px; border-left: 4px solid var(--gold); background: var(--surface-2); border-radius: 0 var(--radius) var(--radius) 0; overflow-wrap: anywhere; }
+.hof-score-row { display: flex; align-items: center; gap: 8px; }
+.hof-score-row .share { flex: 1; min-width: 0; }
+.hof-rank { font-size: 1.3rem; font-weight: 800; color: var(--gold); }
+.hof-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.hof-actions .btn, .hof-card .btn { min-height: 44px; }
+.hof-actions .btn.small { min-height: 44px; }
+.hof-log-list { display: grid; gap: 10px; margin-bottom: 12px; }
+.hof-log-item { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; overflow-wrap: anywhere; }
+.hof-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.hof-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: .88rem; }
+.hof-chip button { background: none; border: 0; color: var(--text); font-size: 1.05rem; line-height: 1; min-width: 44px; min-height: 44px; border-radius: 999px; cursor: pointer; }
+.hof-setting-warn { margin-top: 10px; }
+.hof-photo-big { width: 100%; max-height: 62vh; object-fit: contain; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); }
+.hof-settings-card label { overflow-wrap: anywhere; }
+kbd { background: var(--surface-2); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-family: var(--mono); font-size: .85em; }
+@media (max-width: 760px) {
+  .hof-grid { grid-template-columns: 1fr; }
+  .hof-card .btn { flex: 1 1 40%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hof-card, .hof-thumb-btn { transition: none !important; }
+}
