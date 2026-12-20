@@ -115,3 +115,74 @@ test('SEC-12: non-strict default remains * (contract behaviour unchanged)', asyn
     assert.equal(r.headers.get('access-control-allow-origin'), '*');
   } finally { if (savedCors !== undefined) process.env.CORS_ORIGINS = savedCors; if (app) await app.close(); rmSync(mediaDir, { recursive: true, force: true }); }
 });
+
+// ---------- CR-14: verdict-input snapshot at submit time (db part) ----------
+async function freshDb(dbPath = ':memory:') {
+  const { openDatabase } = await import('../server/db.js');
+  const { initGameDb } = await import('../server/game/db.js');
+  const db = openDatabase(dbPath);
+  initGameDb(db);
+  return db;
+}
+function insertSession(db, id = 'sess-cr14') {
+  const sc = db.prepare('SELECT id FROM scenarios LIMIT 1').get().id;
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO sessions(id,scenario_id,rubric_version,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?)`)
+    .run(id, sc, 3, 'processing', now, now, now);
+  return sc;
+}
+
+test('CR-14: snapshot captures threshold+templates+rubric_version and survives later changes + restart', async () => {
+  const { snapshotVerdictInputs, getVerdictSnapshot, setThreshold, getThreshold } = await import('../server/game/db.js');
+  const dir = mkdtempSync(join(tmpdir(), 'larp-cr14-'));
+  let db;
+  try {
+    const dbPath = join(dir, 't.sqlite');
+    db = await freshDb(dbPath);
+    const scId = insertSession(db);
+    setThreshold(db, 42);
+    const before = db.prepare('SELECT templates_json FROM scenarios WHERE id=?').get(scId).templates_json;
+    const snap = snapshotVerdictInputs(db, 'sess-cr14');
+    assert.equal(snap.threshold, 42);
+    assert.equal(snap.scenario_id, scId);
+    assert.equal(snap.rubric_version, 3);
+    assert.equal(JSON.stringify(snap.templates), JSON.stringify(JSON.parse(before)));
+    // Later admin edits must not change the snapshotted verdict inputs.
+    setThreshold(db, 99);
+    db.prepare('UPDATE scenarios SET templates_json=? WHERE id=?').run('{"denied":["changed"]}', scId);
+    db.close();
+    // Restart recovery: reopening the same DB file preserves the snapshot.
+    db = await freshDb(dbPath);
+    assert.equal(getThreshold(db), 99);
+    const restored = getVerdictSnapshot(db, 'sess-cr14');
+    assert.equal(restored.threshold, 42);
+    assert.equal(JSON.stringify(restored.templates), JSON.stringify(JSON.parse(before)));
+    assert.equal(restored.rubric_version, 3);
+  } finally { try { db?.close(); } catch {} rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CR-14: migration is backward compatible with a pre-existing (old-schema) DB', async () => {
+  const { openDatabase } = await import('../server/db.js');
+  const { initGameDb, snapshotVerdictInputs, getVerdictSnapshot } = await import('../server/game/db.js');
+  const { readFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'larp-cr14-old-'));
+  let db;
+  try {
+    const dbPath = join(dir, 'old.sqlite');
+    db = openDatabase(dbPath);
+    db.exec(readFileSync(join(import.meta.dirname, '..', 'contracts', 'game.sql'), 'utf8')); // old schema, no snapshot column
+    assert.ok(!db.prepare("PRAGMA table_info(sessions)").all().some((r) => r.name === 'verdict_snapshot_json'));
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO scenarios(id,name,mission,script_json,templates_json,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
+      .run('old-sc', 'Old', 'm', '{"intro":"i","ask_topic":"a","start_larp":"s {topic}","thinking":"t","judging_lines":[]}', '{"denied":["d"]}', 1, now, now);
+    db.prepare(`INSERT INTO sessions(id,scenario_id,rubric_version,status,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?)`)
+      .run('sess-old', 'old-sc', 1, 'processing', now, now, now);
+    db.close();
+    db = openDatabase(dbPath);
+    initGameDb(db); // guarded ADD COLUMN migration must not wipe existing rows
+    assert.ok(db.prepare("PRAGMA table_info(sessions)").all().some((r) => r.name === 'verdict_snapshot_json'));
+    assert.equal(db.prepare('SELECT scenario_id FROM sessions WHERE id=?').get('sess-old').scenario_id, 'old-sc');
+    assert.equal(getVerdictSnapshot(db, 'sess-old'), null); // pre-migration rows: no snapshot yet
+    assert.equal(snapshotVerdictInputs(db, 'sess-old').threshold, 50); // default threshold, works after migration
+  } finally { try { db?.close(); } catch {} rmSync(dir, { recursive: true, force: true }); }
+});

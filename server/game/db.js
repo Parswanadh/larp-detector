@@ -89,6 +89,14 @@ export function initGameDb(db, opts = {}) {
     created_at TEXT NOT NULL,
     PRIMARY KEY (session_id, kind)
   )`);
+  // CR-14 (additive, guarded): snapshot of verdict inputs taken at submit
+  // time (threshold + scenario templates + rubric version), stored on the
+  // session row so a queued job judges under the rules at submission, not
+  // whatever an admin edits while it waits. Existing DBs gain the column
+  // with NULL default; pre-migration rows simply have no snapshot.
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some((r) => r.name === 'verdict_snapshot_json')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN verdict_snapshot_json TEXT');
+  }
   // Realtime ephemeral-secret mint counter (max 3/session; survives restart).
   db.exec(`CREATE TABLE IF NOT EXISTS session_realtime_mints (
     session_id TEXT PRIMARY KEY,
@@ -165,4 +173,31 @@ export function getThreshold(db) {
 export function setThreshold(db, v) {
   db.prepare("INSERT INTO settings(key,value) VALUES('access_threshold',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
     .run(JSON.stringify(v));
+}
+
+// CR-14: capture the verdict inputs in force right now (at submit time) onto
+// the session row. Returns the snapshot object, or null if no such session.
+// Callers in routes.js (submit claim + job start) are the integrator/live-server
+// follow-up — see status/defect-fix.md for the exact diff.
+export function snapshotVerdictInputs(db, sessionId) {
+  const row = db.prepare('SELECT scenario_id, rubric_version FROM sessions WHERE id=?').get(sessionId);
+  if (!row) return null;
+  const scenario = getScenario(db, row.scenario_id);
+  const snap = {
+    threshold: getThreshold(db),
+    scenario_id: row.scenario_id,
+    rubric_version: row.rubric_version,
+    templates: scenario?.templates ?? null,
+    snapshot_at: nowIso(),
+  };
+  db.prepare('UPDATE sessions SET verdict_snapshot_json=? WHERE id=?').run(JSON.stringify(snap), sessionId);
+  return snap;
+}
+
+export function getVerdictSnapshot(db, sessionId) {
+  try {
+    const row = db.prepare('SELECT verdict_snapshot_json FROM sessions WHERE id=?').get(sessionId);
+    if (!row?.verdict_snapshot_json) return null;
+    return JSON.parse(row.verdict_snapshot_json);
+  } catch { return null; }
 }
