@@ -1,0 +1,30 @@
+# Example USER systemd unit for the backend supervisor (ops/start.sh).
+# Edit WorkingDirectory/ExecStart to your checkout path, then:
+#   mkdir -p ~/.config/systemd/user
+#   cp ops/systemd/larp.service.example ~/.config/systemd/user/larp.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now larp.service
+#   journalctl --user -u larp -f        # follow logs
+#   systemctl --user restart larp.service
+# Keep loginctl linger enabled if it must survive logout:
+#   sudo loginctl enable-linger "$USER"
+# Note: ops/start.sh already restarts the server with backoff and appends
+# server output to data/logs/server.log; this unit mainly keeps the
+# supervisor itself alive across crashes/logins.
+[Unit]
+Description=larp-detector backend (ops/start.sh supervisor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/you/projects/larp-detector
+ExecStart=/home/you/projects/larp-detector/ops/start.sh
+ExecStop=/home/you/projects/larp-detector/ops/stop.sh
+Restart=on-failure
+RestartSec=5
+# No secrets here: .env (git-ignored, mode 600 recommended) is loaded by start.sh.
+UMask=0077
+
+[Install]
+WantedBy=default.target
