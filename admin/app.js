@@ -1,8 +1,9 @@
 // Admin dashboard. All server-provided text is rendered with textContent / DOM APIs only (never innerHTML).
 import { api, ApiError, tokenStore } from './api.js';
 import {
-  LIMITS, TEMPLATE_BANDS, computeShares, countTemplates, detailsToMap, diffRule, formatPercent01, formatScore,
-  formatShare, linesToText, parseLines, slugify, validateField, validateRule, validateScenario, validateThreshold,
+  LIMITS, TEMPLATE_BANDS, computeShares, countTemplates, detailsToMap, diffRule, filterReports, formatMs, formatPercent01, formatScore,
+  formatShare, LATENCY_STATUS_LABEL, latencyStatus, budgetForStep, linesToText, maskId, parseLines, requiredFromThreshold,
+  scoreFromBluff, slugify, sortLatencySteps, validateField, validateRule, validateScenario, validateThreshold,
 } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +64,7 @@ function showLogin(errorMessage) {
 }
 
 function signOut(message) {
+  stopLatencyTimer();
   tokenStore.clear();
   state.rules = [];
   state.version = null;
@@ -581,9 +583,9 @@ $('add-rule').addEventListener('click', () => openRuleDialog(null));
 $('refresh').addEventListener('click', refresh);
 
 /* ================= Phase 2: tabs, settings, reports, scenarios ================= */
-const TAB_NAMES = ['rules', 'reports', 'scenarios', 'settings'];
+const TAB_NAMES = ['rules', 'reports', 'scenarios', 'latency', 'settings'];
 let activeTab = 'rules';
-const loaded = { reports: false, scenarios: false, settings: false };
+const loaded = { reports: false, scenarios: false, settings: false, latency: false };
 function activateTab(name, focus = false) {
   activeTab = name;
   for (const n of TAB_NAMES) {
@@ -596,6 +598,8 @@ function activateTab(name, focus = false) {
   if (name === 'settings') loadSettings().catch((e) => reportError('Could not load settings', e));
   if (name === 'reports' && !loaded.reports) loadReports(true).catch((e) => reportError('Could not load reports', e));
   if (name === 'scenarios') loadScenarios().catch((e) => reportError('Could not load scenarios', e));
+  if (name === 'latency') { loadLatency(false).catch(() => {}); loadVoiceStatus().catch(() => {}); startLatencyTimer(); }
+  else stopLatencyTimer();
 }
 for (const n of TAB_NAMES) $(`tab-${n}`).addEventListener('click', () => activateTab(n));
 $('tablist').addEventListener('keydown', (ev) => {
@@ -645,36 +649,79 @@ function bluffBar(score) {
   return h('div', { class: 'share' }, h('span', { class: 'share-track', role: 'img', 'aria-label': `Bluff score ${formatScore(score)}` }, fill), h('span', { class: 'share-num', text: formatScore(score) }));
 }
 function badge(text, cls) { return h('span', { class: `badge ${cls || ''}`.trim(), text: String(text ?? '–') }); }
+function scoreBar(score, required, bluff) {
+  const ok = score != null && required != null ? score >= required : null;
+  const pct = score == null ? 0 : Math.max(0, Math.min(100, score));
+  const fill = h('span', { class: `share-fill${ok === false ? ' score-bad' : ok ? ' score-ok' : ''}` });
+  fill.style.setProperty('--w', `${pct}%`);
+  const label = score == null ? 'Score –' : `Score ${score}${required != null ? ` of ${required} required` : ''}`;
+  void bluff; // bluff is shown as a subline under the bar by the cell renderer
+  return h('div', { class: 'share' },
+    h('span', { class: 'share-track', role: 'img', 'aria-label': label }, fill),
+    h('span', { class: 'share-num', text: score == null ? '–' : String(score) }));
+}
+let reportsFilter = 'all';
+let reportsExhausted = false;
+/** Fill review_line/highlights/threshold for summary rows from their detail (best-effort). */
+async function enrichReports(items) {
+  await Promise.allSettled(items.map(async (r) => {
+    try {
+      const d = await api('GET', `/api/reports/${encodeURIComponent(r.session_id)}`);
+      if (d && typeof d === 'object') {
+        if (typeof d.review_line === 'string') r.review_line = d.review_line;
+        if (Array.isArray(d.highlights)) r.highlights = d.highlights;
+        if (typeof d.threshold === 'number') r.threshold = d.threshold;
+      }
+    } catch { /* summary row still renders without enrichment */ }
+  }));
+}
 function renderReports() {
   const body = $('reports-body');
-  body.replaceChildren(...reportItems.map((r) => {
+  const shown = filterReports(reportItems, reportsFilter);
+  body.replaceChildren(...shown.map((r) => {
     const topicBtn = h('button', { type: 'button', class: 'linkbtn', text: r.topic || '(no topic)', 'aria-label': `View report ${r.topic || ''}`, on: { click: () => openReport(r.session_id) } });
+    const score = scoreFromBluff(r.bluff_score);
+    const required = requiredFromThreshold(r.threshold);
+    const topicCell = [topicBtn];
+    if (r.review_line) topicCell.push(h('span', { class: 'cell-sub clamp', title: r.review_line, text: `“${r.review_line}”` }));
+    if (Array.isArray(r.highlights) && r.highlights.length) topicCell.push(h('span', { class: 'cell-sub', text: `★ ${String(r.highlights[0])}` }));
     return h('tr', { dataset: { id: r.session_id } },
       cell('Time', h('time', { datetime: r.created_at, text: fmtTime(r.created_at) })),
-      cell('Topic', topicBtn),
+      cell('Topic', ...topicCell),
       cell('Scenario', r.scenario_id),
-      cell('Access', badge(r.access, r.access)),
-      cell('Bluff score', bluffBar(r.bluff_score)),
+      cell('Decision', badge(r.access, r.access)),
+      cell('Score / required', h('div', {}, scoreBar(score, required, r.bluff_score),
+        h('span', { class: 'cell-sub', text: `${required == null ? 'required –' : `required ${required}`} · bluff ${formatScore(r.bluff_score)}` }))),
       cell('Verdict', badge(r.verdict, `verdict-${r.verdict}`)),
       cell('Confidence', formatPercent01(r.confidence)),
       cell('Rubric', r.rubric_version == null ? '–' : `v${r.rubric_version}`));
   }));
   $('reports-empty').hidden = reportItems.length > 0;
-  $('reports-count').textContent = reportItems.length ? `${reportItems.length} loaded` : '';
-  $('reports-more').hidden = reportItems.length < REPORT_PAGE;
+  $('reports-no-match').hidden = !(reportItems.length > 0 && shown.length === 0);
+  $('reports-count').textContent = reportItems.length
+    ? `${shown.length} of ${reportItems.length} loaded${reportsFilter !== 'all' ? ` · ${reportsFilter}` : ''}${reportsExhausted ? '' : ' · more may be available'}`
+    : '';
+  $('reports-more').hidden = reportsExhausted;
 }
 async function loadReports(reset = false) {
-  if (reset) { reportItems = []; $('report-detail').hidden = true; $('reports-list-view').hidden = false; }
-  const before = (!reset && reportItems.length) ? reportItems[reportItems.length - 1].created_at : null;
-  const qs = new URLSearchParams({ limit: String(REPORT_PAGE) }); if (before) qs.set('before', before);
-  const data = await api('GET', `/api/reports?${qs.toString()}`);
-  reportItems = reset ? data : [...reportItems, ...data];
-  loaded.reports = true;
-  renderReports();
-  if (data.length < REPORT_PAGE) $('reports-more').hidden = true;
+  if (reset) { reportItems = []; reportsExhausted = false; $('report-detail').hidden = true; $('reports-list-view').hidden = false; }
+  const skel = $('reports-skeleton');
+  if (reset) { skel.hidden = false; }
+  try {
+    const before = (!reset && reportItems.length) ? reportItems[reportItems.length - 1].created_at : null;
+    const qs = new URLSearchParams({ limit: String(REPORT_PAGE) }); if (before) qs.set('before', before);
+    const data = await api('GET', `/api/reports?${qs.toString()}`);
+    const page = Array.isArray(data) ? data : [];
+    await enrichReports(page);
+    reportItems = reset ? page : [...reportItems, ...page];
+    loaded.reports = true;
+    reportsExhausted = page.length < REPORT_PAGE;
+    renderReports();
+  } finally { skel.hidden = true; }
 }
 $('reports-more').addEventListener('click', () => loadReports(false).catch((e) => reportError('Could not load more reports', e)));
 $('reports-refresh').addEventListener('click', () => loadReports(true).catch((e) => reportError('Could not load reports', e)));
+$('reports-filter').addEventListener('change', (ev) => { reportsFilter = ev.target.value; renderReports(); });
 
 function kvList(pairs) {
   return h('dl', { class: 'kv' }, pairs.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v == null || v === '' ? '–' : String(v) }))));
@@ -720,7 +767,14 @@ async function openReport(sessionId) {
         catch (e) { reportError('Could not delete report', e); }
       } } })),
     h('h2', { text: r.topic || 'Report' }),
-    kvList([['Access', r.access], ['Review line', r.review_line], ['Summary', r.summary], ['Band', r.band], ['Bluff score', formatScore(r.bluff_score)], ['Verdict', r.verdict], ['Confidence', formatPercent01(r.confidence)], ['Rubric version', r.rubric_version == null ? '–' : `v${r.rubric_version}`], ['Threshold', r.threshold], ['Scenario', r.scenario_id], ['Session', r.session_id], ['Created', fmtTime(r.created_at)]]),
+    h('div', { class: 'card result-card' },
+      h('div', { class: 'rule-name' },
+        badge(r.access, r.access),
+        h('span', { class: 'big-score', text: scoreFromBluff(r.bluff_score) == null ? 'Score –' : `Score ${scoreFromBluff(r.bluff_score)}` }),
+        h('span', { class: 'muted', text: requiredFromThreshold(r.threshold) == null ? '' : `required ${requiredFromThreshold(r.threshold)} (threshold ${r.threshold})` })),
+      r.review_line ? h('blockquote', { class: 'review-line', text: r.review_line }) : null,
+      (r.highlights && r.highlights.length) ? h('ul', {}, r.highlights.map((x) => h('li', { text: `★ ${String(x)}` }))) : null),
+    kvList([['Access', r.access], ['Score', scoreFromBluff(r.bluff_score)], ['Required', requiredFromThreshold(r.threshold)], ['Review line', r.review_line], ['Summary', r.summary], ['Band', r.band], ['Bluff score', formatScore(r.bluff_score)], ['Verdict', r.verdict], ['Confidence', formatPercent01(r.confidence)], ['Rubric version', r.rubric_version == null ? '–' : `v${r.rubric_version}`], ['Threshold', r.threshold], ['Scenario', r.scenario_id], ['Session', maskId(r.session_id)], ['Created', fmtTime(r.created_at)]]),
     (r.highlights && r.highlights.length) ? h('div', { class: 'card' }, h('h3', { text: 'Highlights' }), h('ul', {}, r.highlights.map((x) => h('li', { text: String(x) })))) : h('span', { hidden: true }),
     h('h3', { text: 'Rule scores' }), dataTable(['Rule', 'Score', 'Confidence', 'Reasoning', 'Why not higher/lower', 'Evidence'], ruleRows),
     h('h3', { text: 'Claim checks' , class: 'mt' }), dataTable(['Claim', 'Quote', 'Type', 'Verdict', 'Confidence', 'Correction', 'Rationale', 'Escalated'], claimRows),
@@ -805,20 +859,147 @@ $('scenario-form').addEventListener('submit', async (ev) => {
     else { const p = $('scenario-form-error'); p.hidden = false; p.textContent = e.message; }
   } finally { $('scenario-save').disabled = false; }
 });
-async function loadScenarios() {
-  scenarioItems = await api('GET', '/api/scenarios'); loaded.scenarios = true;
+let scenariosFilter = '';
+function scenarioNameCell(sc) {
+  const parts = [h('span', { class: 'sc-name', text: sc.name })];
+  if (sc.mission) parts.push(h('span', { class: 'cell-sub clamp', title: sc.mission, text: sc.mission }));
+  const cc = sc.character_card;
+  if (cc && typeof cc === 'object' && cc.name) {
+    parts.push(h('span', { class: 'cell-sub', text: `Character card: ${cc.name}${cc.invitation ? ` — ${cc.invitation}` : ''}` }));
+  } else if (sc.script?.intro) {
+    parts.push(h('span', { class: 'cell-sub clamp', title: sc.script.intro, text: `Greeting: “${sc.script.intro}”` }));
+  }
+  const bands = sc.templates && typeof sc.templates === 'object' ? Object.values(sc.templates).filter((a) => Array.isArray(a) && a.length).length : 0;
+  parts.push(h('span', { class: 'cell-sub', text: `${countTemplates(sc.templates)} template lines${bands ? ` · ${bands} bands` : ''}` }));
+  return h('div', {}, ...parts);
+}
+function renderScenarios() {
   const body = $('scenarios-body');
-  body.replaceChildren(...scenarioItems.map((sc) => {
-    const toggle = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': `Enabled: ${sc.name}`, on: { change: async (ev2) => { try { await api('PUT', `/api/scenarios/${encodeURIComponent(sc.id)}`, { enabled: ev2.target.checked }); toast(`Scenario “${sc.name}” ${ev2.target.checked ? 'enabled' : 'disabled'}.`, 'success'); } catch (e) { ev2.target.checked = !ev2.target.checked; reportError('Could not update scenario', e); } } } });
+  const q = scenariosFilter.trim().toLowerCase();
+  const shown = q ? scenarioItems.filter((sc) => [sc.name, sc.id, sc.mission, sc.character_card?.name, sc.script?.intro].some((v) => typeof v === 'string' && v.toLowerCase().includes(q))) : scenarioItems;
+  body.replaceChildren(...shown.map((sc) => {
+    const toggle = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': `Enabled: ${sc.name}`, on: { change: async (ev2) => { try { const saved = await api('PUT', `/api/scenarios/${encodeURIComponent(sc.id)}`, { enabled: ev2.target.checked }); Object.assign(sc, saved || { enabled: ev2.target.checked }); renderScenarios(); toast(`Scenario “${sc.name}” ${ev2.target.checked ? 'enabled' : 'disabled'}.`, 'success'); } catch (e) { ev2.target.checked = !ev2.target.checked; reportError('Could not update scenario', e); } } } });
     toggle.checked = !!sc.enabled;
-    return h('tr', { dataset: { id: sc.id } },
-      cell('Name', sc.name), cell('ID', h('span', { class: 'mono', text: sc.id })),
+    return h('tr', { dataset: { id: sc.id }, class: sc.enabled ? '' : 'disabled-row' },
+      cell('Character', scenarioNameCell(sc)), cell('ID', h('span', { class: 'mono', text: sc.id })),
       cell('Enabled', toggle), cell('# templates', String(countTemplates(sc.templates))),
       cell('Actions', h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small', text: 'Edit', 'aria-label': `Edit ${sc.name}`, on: { click: () => openScenarioDialog(sc) } }))));
   }));
+  const enabledCount = scenarioItems.filter((s) => s.enabled).length;
+  $('scenarios-count').textContent = scenarioItems.length ? `${shown.length} of ${scenarioItems.length} · ${enabledCount} enabled` : '';
   $('scenarios-empty').hidden = scenarioItems.length > 0;
+  $('scenarios-no-match').hidden = !(scenarioItems.length > 0 && shown.length === 0);
+}
+async function loadScenarios() {
+  scenarioItems = await api('GET', '/api/scenarios'); loaded.scenarios = true;
+  renderScenarios();
 }
 $('add-scenario').addEventListener('click', () => openScenarioDialog(null));
 $('scenarios-refresh').addEventListener('click', () => loadScenarios().catch((e) => reportError('Could not load scenarios', e)));
+$('scenarios-filter').addEventListener('input', (ev) => { scenariosFilter = ev.target.value; renderScenarios(); });
+
+/* ---------- Latency panel + voice status ---------- */
+const LATENCY_REFRESH_MS = 10000;
+let latencyTimer = null;
+let latencyFirstLoad = true;
+function startLatencyTimer() {
+  stopLatencyTimer();
+  latencyTimer = setInterval(() => {
+    if (activeTab !== 'latency' || document.hidden || $('latency-auto')?.checked === false) return;
+    loadLatency(false).catch(() => {});
+  }, LATENCY_REFRESH_MS);
+}
+function stopLatencyTimer() {
+  if (latencyTimer != null) { clearInterval(latencyTimer); latencyTimer = null; }
+}
+function latBarTrack(kind, value, scale, budgetValue, status) {
+  const pct = (v) => (v == null || !Number.isFinite(Number(v)) || !scale ? 0 : Math.max(0, Math.min(100, (Number(v) / scale) * 100)));
+  const fill = h('span', { class: `lat-fill ${kind}${kind === 'p90' ? ` ${status}` : ''}` });
+  fill.style.setProperty('--w', `${pct(value)}%`);
+  const trackChildren = [fill];
+  if (budgetValue != null && Number.isFinite(Number(budgetValue))) {
+    const tick = h('span', { class: 'lat-tick', 'aria-hidden': 'true' });
+    tick.style.setProperty('--x', `${pct(budgetValue)}%`);
+    trackChildren.push(tick);
+  }
+  return h('div', { class: 'lat-row' },
+    h('span', { class: 'lat-tag', 'aria-hidden': 'true', text: kind }),
+    h('span', { class: 'lat-track' }, ...trackChildren));
+}
+function renderLatency(data) {
+  const steps = (data && typeof data === 'object' && data.steps && typeof data.steps === 'object') ? data.steps : {};
+  const names = sortLatencySteps(steps);
+  const budgetsPayload = data && typeof data === 'object' ? data.budgets : undefined;
+  $('latency-window').textContent = data && data.window != null ? String(data.window) : '–';
+  $('latency-empty').hidden = names.length > 0;
+  $('latency-table-wrap').hidden = names.length === 0;
+  const globalMaxP90 = names.reduce((m, n) => Math.max(m, Number(steps[n]?.p90) || 0), 0);
+  const rows = names.map((step) => {
+    const st = steps[step] || {};
+    const budget = budgetForStep(step, budgetsPayload);
+    const status = latencyStatus(st, budget);
+    const scale = budget ? Math.max(Number(st.p90) || 0, budget.p90 * 1.15, 1) : Math.max(globalMaxP90, Number(st.p90) || 0, 1);
+    const aria = `${step}: p50 ${formatMs(st.p50)}, p90 ${formatMs(st.p90)}, max ${formatMs(st.max)}, n ${st.n ?? 0}` +
+      (budget ? `, budget p50 ${formatMs(budget.p50)}, p90 ${formatMs(budget.p90)}` : ', no budget') +
+      `, status ${LATENCY_STATUS_LABEL[status]}`;
+    const bars = h('div', { class: 'lat-bars', role: 'img', 'aria-label': aria },
+      latBarTrack('p50', st.p50, scale, budget?.p50, status),
+      latBarTrack('p90', st.p90, scale, budget?.p90, status));
+    return h('tr', { dataset: { step } },
+      cell('Step', h('span', { class: 'lat-step mono', text: step })),
+      cell('n', h('span', { class: 'num', text: st.n == null ? '–' : String(st.n) })),
+      cell('p50', h('span', { class: 'num', text: formatMs(st.p50) })),
+      cell('p90', h('span', { class: 'num', text: formatMs(st.p90) })),
+      cell('Max', h('span', { class: 'num', text: formatMs(st.max) })),
+      cell('Budget p50 / p90', budget ? h('span', { class: 'num', text: `${formatMs(budget.p50)} / ${formatMs(budget.p90)}` }) : '–'),
+      cell('Status', badge(LATENCY_STATUS_LABEL[status], `lat-${status}`)),
+      cell('p50 · p90 vs budget', bars));
+  });
+  $('latency-body').replaceChildren(...rows);
+}
+async function loadLatency(manual) {
+  const errEl = $('latency-error');
+  const skel = $('latency-skeleton');
+  if (latencyFirstLoad) { skel.hidden = false; $('latency-table-wrap').hidden = true; }
+  try {
+    const data = await api('GET', '/api/admin/latency');
+    latencyFirstLoad = false;
+    errEl.hidden = true; errEl.textContent = '';
+    renderLatency(data);
+    const now = new Date();
+    $('latency-updated').textContent = `Last updated ${now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    loaded.latency = true;
+  } catch (e) {
+    latencyFirstLoad = false;
+    if (e instanceof ApiError && e.status === 401) { reportError('Could not load latency', e); throw e; }
+    errEl.hidden = false;
+    errEl.textContent = `Could not load latency data: ${e.message || e}`;
+    $('latency-updated').textContent = 'Last updated – (load failed)';
+    if (manual) reportError('Could not load latency', e);
+    // keep any previously rendered table behind the error banner; only hide skeleton
+    if (!$('latency-body').children.length) $('latency-table-wrap').hidden = true;
+    if (manual) throw e;
+  } finally { skel.hidden = true; }
+}
+$('latency-refresh').addEventListener('click', async () => {
+  $('latency-refresh').disabled = true;
+  try { await loadLatency(true); loadVoiceStatus().catch(() => {}); }
+  catch { /* inline banner + toast already shown */ }
+  finally { $('latency-refresh').disabled = false; }
+});
+async function loadVoiceStatus() {
+  const box = $('voice-status');
+  try {
+    const hdata = await api('GET', '/api/health');
+    box.replaceChildren(
+      h('div', {}, h('dt', { text: 'Status' }), h('dd', { text: hdata?.ok ? 'ok' : 'not ok' })),
+      h('div', {}, h('dt', { text: 'AI configured' }), h('dd', { text: hdata?.ai_configured ? 'yes' : 'no' })),
+      h('div', {}, h('dt', { text: 'Rubric version' }), h('dd', { text: hdata?.rubric_version == null ? '–' : `v${hdata.rubric_version}` })),
+    );
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) { reportError('Could not load status', e); return; }
+    box.replaceChildren(h('div', {}, h('dt', { text: 'Status' }), h('dd', { text: 'unavailable' })));
+  }
+}
 
 boot();

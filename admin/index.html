@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Rubric admin · larp-detector</title>
+  <meta name="color-scheme" content="dark">
+  <title>Admin dashboard · larp-detector</title>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -12,8 +12,8 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="topbar">
-    <h1>Rubric admin</h1>
-    <p class="topbar-sub">larp-detector scoring rules</p>
+    <h1>Admin dashboard</h1>
+    <p class="topbar-sub">larp-detector · rules, sessions, scenarios &amp; latency</p>
     <button type="button" id="signout" class="btn" hidden>Sign out</button>
   </header>
 
@@ -38,8 +38,9 @@
     <section id="dashboard" hidden>
       <div class="tabs" role="tablist" aria-label="Admin sections" id="tablist">
         <button type="button" role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="true">Rules</button>
-        <button type="button" role="tab" id="tab-reports" aria-controls="panel-reports" aria-selected="false" tabindex="-1">Reports</button>
+        <button type="button" role="tab" id="tab-reports" aria-controls="panel-reports" aria-selected="false" tabindex="-1">Sessions</button>
         <button type="button" role="tab" id="tab-scenarios" aria-controls="panel-scenarios" aria-selected="false" tabindex="-1">Scenarios</button>
+        <button type="button" role="tab" id="tab-latency" aria-controls="panel-latency" aria-selected="false" tabindex="-1">Latency</button>
         <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
       </div>
 
@@ -92,15 +93,29 @@
 
       <section id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" tabindex="0" hidden>
         <div id="reports-list-view">
+          <h2>Recent sessions &amp; results</h2>
+          <p class="hint">Score is convincingness (100 − bluff). Required is the minimum score to be let in, from the threshold in force when that session was judged.</p>
           <div class="toolbar">
-            <button type="button" id="reports-refresh" class="btn">Refresh reports</button>
+            <button type="button" id="reports-refresh" class="btn">Refresh</button>
+            <div class="field inline filter-field">
+              <label for="reports-filter">Decision</label>
+              <select id="reports-filter">
+                <option value="all">All decisions</option>
+                <option value="granted">Granted only</option>
+                <option value="denied">Denied only</option>
+              </select>
+            </div>
             <span id="reports-count" class="muted small" role="status"></span>
           </div>
-          <p id="reports-empty" class="muted" hidden>No reports yet.</p>
+          <p id="reports-empty" class="muted" hidden>No sessions have been judged yet.</p>
+          <p id="reports-no-match" class="muted" hidden>No loaded sessions match this filter — try “All decisions” or load more.</p>
+          <div id="reports-skeleton" class="skeleton-wrap" aria-hidden="true" hidden>
+            <div class="skeleton-bar"></div><div class="skeleton-bar"></div><div class="skeleton-bar"></div>
+          </div>
           <div class="table-wrap">
             <table id="reports-table" class="data-table">
-              <caption class="sr-only">Recent reports, newest first</caption>
-              <thead><tr><th scope="col">Time</th><th scope="col">Topic</th><th scope="col">Scenario</th><th scope="col">Access</th><th scope="col">Bluff score</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Rubric</th></tr></thead>
+              <caption class="sr-only">Recent sessions and results, newest first. Select a topic to open the full report.</caption>
+              <thead><tr><th scope="col">Time</th><th scope="col">Topic</th><th scope="col">Scenario</th><th scope="col">Decision</th><th scope="col">Score / required</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Rubric</th></tr></thead>
               <tbody id="reports-body"></tbody>
             </table>
           </div>
@@ -112,16 +127,59 @@
       </section>
 
       <section id="panel-scenarios" role="tabpanel" aria-labelledby="tab-scenarios" tabindex="0" hidden>
+        <h2>Scenarios &amp; characters</h2>
+        <p class="hint">Each row shows the character’s mission, greeting opener and review-template bands. Toggle to enable or disable — edits keep the generated greeting pool in sync server-side.</p>
         <div class="toolbar">
           <button type="button" id="add-scenario" class="btn primary">New scenario</button>
           <button type="button" id="scenarios-refresh" class="btn">Refresh</button>
+          <div class="field inline filter-field">
+            <label for="scenarios-filter">Search</label>
+            <input id="scenarios-filter" type="search" placeholder="Name, mission or id" autocomplete="off">
+          </div>
+          <span id="scenarios-count" class="muted small" role="status"></span>
         </div>
         <p id="scenarios-empty" class="muted" hidden>No scenarios yet.</p>
+        <p id="scenarios-no-match" class="muted" hidden>No scenarios match that search.</p>
         <div class="table-wrap">
           <table id="scenarios-table" class="data-table">
-            <caption class="sr-only">Scenarios</caption>
-            <thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Enabled</th><th scope="col"># templates</th><th scope="col">Actions</th></tr></thead>
+            <caption class="sr-only">Scenarios and characters. Use Edit to change the mission, character card, script greeting lines and review templates; use the Enabled switch to take a character live or offline.</caption>
+            <thead><tr><th scope="col">Character</th><th scope="col">ID</th><th scope="col">Enabled</th><th scope="col"># templates</th><th scope="col">Actions</th></tr></thead>
             <tbody id="scenarios-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-latency" role="tabpanel" aria-labelledby="tab-latency" tabindex="0" hidden>
+        <h2>Latency</h2>
+        <p class="hint">Rolling per-step timings from <code>GET /api/admin/latency</code> (last <span id="latency-window">–</span> samples per step, in-memory). Budgets mirror <code>ops/latency-budgets.json</code>. Auto-refreshes every 10 s while this tab is open.</p>
+        <div class="card voice-card" aria-labelledby="voice-status-h">
+          <h3 id="voice-status-h">System &amp; voice status</h3>
+          <dl id="voice-status" class="kv kv-inline"><div><dt>Status</dt><dd>–</dd></div></dl>
+          <p class="muted small" id="voice-status-note">Read-only, from <code>GET /api/health</code>. The active TTS provider and realtime availability are not exposed by any admin/health endpoint, so they are not shown here.</p>
+        </div>
+        <div class="toolbar">
+          <button type="button" id="latency-refresh" class="btn primary">Refresh now</button>
+          <label class="field inline filter-field">
+            <input id="latency-auto" type="checkbox" role="switch" checked> Auto-refresh (10 s)
+          </label>
+          <span id="latency-updated" class="muted small" role="status"></span>
+        </div>
+        <p class="legend" aria-label="Budget legend">
+          <span><i class="dot ok"></i> Within budget (p50 &amp; p90)</span>
+          <span><i class="dot warn"></i> p50 over budget</span>
+          <span><i class="dot bad"></i> p90 over budget</span>
+          <span><i class="dot none"></i> No budget for this step</span>
+        </p>
+        <p id="latency-error" class="banner error-banner" role="alert" hidden></p>
+        <p id="latency-empty" class="muted" hidden>No latency samples yet. Play a round or two — session, topic, judging and speech timings will appear here. New steps (such as fact-checking) show up automatically.</p>
+        <div id="latency-skeleton" class="skeleton-wrap" aria-hidden="true" hidden>
+          <div class="skeleton-bar"></div><div class="skeleton-bar"></div><div class="skeleton-bar"></div><div class="skeleton-bar"></div>
+        </div>
+        <div class="table-wrap" id="latency-table-wrap">
+          <table id="latency-table" class="data-table">
+            <caption class="sr-only">Per-step latency: sample count, p50, p90 and max in milliseconds, budget, status, and bars comparing p50 and p90 with the budget.</caption>
+            <thead><tr><th scope="col">Step</th><th scope="col">n</th><th scope="col">p50</th><th scope="col">p90</th><th scope="col">Max</th><th scope="col">Budget p50 / p90</th><th scope="col">Status</th><th scope="col">p50 · p90 vs budget</th></tr></thead>
+            <tbody id="latency-body"></tbody>
           </table>
         </div>
       </section>

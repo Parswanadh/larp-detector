@@ -163,7 +163,17 @@ const byId = (id) => rules.find((r) => r.id === id);
 async function handleApi(req, res, path, query = new URLSearchParams()) {
   const method = req.method;
   if (method === 'GET' && path === '/api/health') {
-    return send(res, 200, { ok: true, rubric_version: versions.length });
+    return send(res, 200, { ok: true, rubric_version: versions.length, ai_configured: true });
+  }
+  if (method === 'GET' && path === '/api/admin/latency') {
+    if (!tokenOk(req.headers.authorization)) return send(res, 401, { error: 'unauthorized' });
+    return send(res, 200, { window: 200, steps: {
+      session_create_ms: { n: 12, p50: 40, p90: 90, max: 140 },
+      topic_total_ms: { n: 9, p50: 2400, p90: 3600, max: 4100 },
+      tts_ttfb_greeting_ms: { n: 12, p50: 700, p90: 1400, max: 1900 },
+      judge_total_ms: { n: 8, p50: 8200, p90: 10800, max: 12900 },
+      factcheck: { n: 8, p50: 1600, p90: 2400, max: 2900 },
+    } });
   }
   if (!tokenOk(req.headers.authorization)) return send(res, 401, { error: 'unauthorized' });
 
