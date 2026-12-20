@@ -65,6 +65,11 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
     plain(res, 400, 'Bad Request');
     return true;
   }
+  // Never serve dotfiles (.env, .git/...) even if one lands in a web root.
+  if (rel.split('/').some((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..')) {
+    plain(res, 404, 'Not Found');
+    return true;
+  }
 
   let rootReal;
   try {
@@ -99,11 +104,18 @@ function serveStaticPrefix(req, res, pathname, prefix, dir) {
     return true;
   }
 
-  res.writeHead(200, {
-    'Content-Type': TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
+  const ext = extname(target).toLowerCase();
+  const hdrs = {
+    'Content-Type': TYPES[ext] ?? 'application/octet-stream',
     'Content-Length': st.size,
     'Cache-Control': 'no-cache',
-  });
+  };
+  if (ext === '.html') {
+    // Admin/play UIs use external scripts only (verified) — lock them down.
+    hdrs['Content-Security-Policy'] =
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+  }
+  res.writeHead(200, hdrs);
   if (req.method === 'HEAD') {
     res.end();
     return true;

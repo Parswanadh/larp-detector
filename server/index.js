@@ -23,7 +23,8 @@ export async function createServer(opts = {}) {
   const api = createApiHandler({ db, adminToken });
   const game = createGameHandler({ db, adminToken, ai, deps, mediaDir, rulesService: api.service,
     maxClipBytes: opts.maxClipBytes, jobConcurrency: opts.jobConcurrency, corsOrigins: opts.corsOrigins,
-    rateLimit: opts.rateLimit, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
+    rateLimit: opts.rateLimit, expensiveRateLimit: opts.expensiveRateLimit, expensiveLimit: opts.expensiveLimit,
+    jobQueueMax: opts.jobQueueMax, sweepIntervalMs: opts.sweepIntervalMs, sessionTtlMs: opts.sessionTtlMs,
     reportRetentionDays: opts.reportRetentionDays, models: opts.models });
 
   const server = http.createServer(async (req, res) => {
