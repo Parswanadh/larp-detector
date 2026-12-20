@@ -12,7 +12,7 @@ import { createServer } from '../../server/index.js';
 import { createFakeDeps } from '../../server/game/fakes.js';
 import { aggregate } from '../../server/scoring/aggregate.js';
 import { pickBand } from '../../server/scoring/decide.js';
-import { pickBandLocal, accessFor, withTimeout } from '../../server/game/pipeline.js';
+import { accessFor, withTimeout } from '../../server/game/pipeline.js';
 import { createAi } from '../../server/lib/ai.js';
 import { ApiError } from '../../server/rules/http.js';
 
@@ -90,12 +90,13 @@ test('pickBand (scoring/decide) is threshold-first at extremes', () => {
   assert.equal(pickBand({ bluff_score: 80, verdict: 'likely_larping', threshold: 99, injection: inj }), 'granted');
   assert.equal(pickBand({ bluff_score: 9.9, verdict: 'credible', threshold: 10, injection: inj }), 'granted_strong');
 });
-test('R2-01 pickBandLocal copy must match pickBand (threshold-first)', { todo: 'R2-01 pipeline.js pickBandLocal still checks <15 and >=75 before threshold; fallback in routes.js:285 can grant/deny wrongly' }, () => {
+test('R2-01 fallback band uses the single scoring pickBand (threshold-first)', () => {
   const inj = { detected: false };
+  const expected = new Map([['12,10', 'denied'], ['80,99', 'granted'], ['14.9,10', 'denied'], ['75,99', 'granted'], ['5,50', 'granted_strong'], ['80,50', 'denied_hard']]);
   for (const [score, th] of [[12, 10], [80, 99], [14.9, 10], [75, 99], [5, 50], [80, 50]]) {
     assert.equal(
-      pickBandLocal({ bluff_score: score, verdict: 'suspicious', threshold: th, injection: inj }),
       pickBand({ bluff_score: score, verdict: 'suspicious', threshold: th, injection: inj }),
+      expected.get(`${score},${th}`),
       `score=${score} th=${th}`);
   }
 });
@@ -224,7 +225,7 @@ test('R2-04 step timeout should cancel/abandon background work, not just free th
 });
 
 // ---------- #28 processing-session lifecycle ----------
-test('R2-02 expired processing session must reach a terminal state (sweeper/requireSession skip processing forever)', { todo: 'R2-02 routes.js sweeper query and requireSession both exclude processing; a leaked/claimed-but-never-run job polls {processing,stage:queued} forever and its row/files are never reaped (recovery runs only at startup)' }, async () => {
+test('R2-02 expired processing session must reach a terminal state (sweeper/requireSession skip processing forever)', async () => {
   const { app, close } = await start();
   try {
     const id = await makeSession(app); await doTopic(app, id);

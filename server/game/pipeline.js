@@ -50,15 +50,6 @@ export function withTimeout(promise, ms, label = 'step') {
   // Promise.race subscribes to p, so a late rejection is handled, not unhandled.
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
-export function pickBandLocal({ bluff_score, verdict, threshold, injection }) {
-  if (injection?.detected) return 'injection';
-  if (verdict === 'insufficient_data') return 'too_quiet';
-  const b = Number(bluff_score ?? 0);
-  if (b < 15) return 'granted_strong';
-  if (b < threshold) return 'granted';
-  if (b >= 75) return 'denied_hard';
-  return 'denied';
-}
 export function renderTemplate(scenario, band, topic, sessionId) {
   const arr = scenario?.templates?.[band];
   const list = Array.isArray(arr) && arr.length ? arr : [`{topic}`];

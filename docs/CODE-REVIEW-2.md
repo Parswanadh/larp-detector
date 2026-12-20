@@ -35,6 +35,7 @@ Method: diff read of every changed hunk + offline experiments (`qa/review2/revie
 ## Findings
 
 ### R2-01 — P1 — `pickBandLocal` copy still pre-fix; fallback band can contradict access
+- Status: FIXED (fix-r2) — `pickBandLocal` deleted; `routes.js` imports `pickBand` from `server/scoring/decide.js`.
 - Where: `server/game/pipeline.js:53-61`, used at `server/game/routes.js:285-286`.
 - Verified by running. Divergence zone is exactly `threshold < 15` and `threshold ≤ score < 15`
   (the `<15` check runs before the threshold check):
@@ -59,6 +60,7 @@ export function pickBandLocal({ bluff_score, verdict, threshold = 50, injection 
   lazy-imports scoring; a static import matches `accessFor`'s current static use of pipeline helpers).
 
 ### R2-02 — P1 — `processing` sessions have no terminal escape: sweeper + `requireSession` skip them forever
+- Status: FIXED (fix-r2) — sweeper watchdog marks stuck `processing` (no live job; past expiry or `updated_at` older than `STUCK_PROCESSING_MS`, default `max(JOB_TIMEOUT_MS*3, 5m)`) as `error` and deletes temp files.
 - Where: `server/game/routes.js:212` (`requireSession` excludes `processing`), `:344` (sweep query
   `status IN ('created','topic_done','error')`), `:445` (poll fallback `stage='queued'` even when
   nothing is queued).

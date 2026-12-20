@@ -65,6 +65,7 @@ Server (`server/`), ops (`ops/*.sh`), mock and e2e scripts. `.env.example` alone
 | `RESULT_RATE_LIMIT_PER_MIN` | `600` | `GET /api/sessions/:id/result` polling bucket per IP per minute (its own bucket, separate from the general limit). |
 | `STEP_TIMEOUT_MS` | `45000` | Per-step deadline for extract/transcribe/topic-extraction/judge; a hung step can never pin a queue slot or request. |
 | `JOB_TIMEOUT_MS` | `120000` | Overall judging-job deadline (checked between steps and before publishing). |
+| `STUCK_PROCESSING_MS` | `max(JOB_TIMEOUT_MS*3, 300000)` | R2-02 watchdog: a `processing` session with no live queued/running job, processing longer than this (or past its claim-extended expiry), is marked `error` (generic message) and its temp files deleted by the sweeper. Live jobs are never touched. |
 | `REPORT_RETENTION_DAYS` | `30` | Transcript/report retention before the sweeper deletes them. |
 | `SKIP_CHECK` | unset | `ops/start.sh` only: `1` skips preflight (not recommended). |
 | `MOCK_FAST` | unset | Mock only: `1` → 50 ms mock delays (`mock/game-mock.mjs`). |
