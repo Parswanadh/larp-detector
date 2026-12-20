@@ -1,12 +1,26 @@
 /**
- * Pure aggregation per PRD §8a.
+ * Pure aggregation per PRD §8a (CR-01).
  *
  * Over evaluated rules (present in the rubric, signal not 'video',
- * confidence >= 0.2):
+ * enabled, confidence >= 0.2):
  *   bluff_score = 100 * Σ(w·c·s) / Σ(w·c)     (rounded to 1 decimal)
- *   confidence  = Σ(w·c) / Σ(w)               (over evaluated rules)
- * Everything else (video rules, unknown rule ids, low-confidence or
- * missing scores) is excluded and listed in `not_evaluated`.
+ *   confidence  = Σ(w·c over evaluated) / Σ(w over ALL enabled
+ *                 non-video rules in the rubric)
+ * A rule the scorer failed to return, or excluded for confidence < 0.2,
+ * contributes 0 to the numerator but its full weight to the denominator,
+ * so sparse evidence lowers confidence (1 of 10 equal rules scored at
+ * c=1 => confidence 0.1 => insufficient_data). Video rules are excluded
+ * from both sums. Disabled rules (enabled === false/0) are excluded from
+ * the denominator and cannot be evaluated. Rules passed without an
+ * `enabled` field are treated as enabled (routes already pass only the
+ * active, enabled rubric).
+ * Sanity vs default rubric (contracts/default-rules.json): enabled
+ * non-video weight = 105 (95 transcript + 10 audio). A full run with
+ * transcript c=0.9 and audio capped at 0.5 gives 90.5/105 = 0.862;
+ * even transcript c=0.7 gives 71.5/105 = 0.681 -- both >= 0.6 and well
+ * above the 0.3 gate, so no cap-adjusted denominator is needed.
+ * Everything else (video/disabled rules, unknown rule ids, low-confidence
+ * or missing scores) is excluded and listed in `not_evaluated`.
  * Verdict bands: <25 credible, <50 mixed, <75 suspicious, else
  * likely_larping; `insufficient_data` if wordCount < 25 or confidence < 0.3.
  */
@@ -33,9 +47,16 @@ export function aggregate({ rule_scores = [], rubricRules = [], wordCount = 0 } 
     if (!byId.has(rule.id)) byId.set(rule.id, rule);
   }
 
+  // CR-01 denominator: Σw over ALL enabled non-video rubric rules (unique ids).
+  let totalWeight = 0;
+  for (const rule of byId.values()) {
+    if (rule.signal === 'video') continue;
+    if (rule.enabled === false || rule.enabled === 0) continue;
+    totalWeight += Math.max(0, finiteOr(rule.weight, 0));
+  }
+
   let weightedScore = 0; // Σ w·c·s
   let weightedConf = 0; // Σ w·c
-  let evaluatedWeight = 0; // Σ w over evaluated
   const evaluated = new Set();
   const unknown = [];
 
@@ -48,13 +69,13 @@ export function aggregate({ rule_scores = [], rubricRules = [], wordCount = 0 } 
     }
     if (evaluated.has(rule.id)) continue; // first score wins
     if (rule.signal === 'video') continue;
+    if (rule.enabled === false || rule.enabled === 0) continue;
     const confidence = clamp01(finiteOr(entry.confidence, 0));
     if (confidence < 0.2) continue;
     const score = clamp01(finiteOr(entry.score, 0));
     const weight = Math.max(0, finiteOr(rule.weight, 0));
     weightedScore += weight * confidence * score;
     weightedConf += weight * confidence;
-    evaluatedWeight += weight;
     evaluated.add(rule.id);
   }
 
@@ -70,7 +91,7 @@ export function aggregate({ rule_scores = [], rubricRules = [], wordCount = 0 } 
 
   const bluff_score = weightedConf > 0 ? Math.round(((100 * weightedScore) / weightedConf) * 10) / 10 : 0;
   const confidence =
-    evaluatedWeight > 0 ? Math.round((weightedConf / evaluatedWeight) * 1000) / 1000 : 0;
+    totalWeight > 0 ? Math.round((weightedConf / totalWeight) * 1000) / 1000 : 0;
 
   let verdict;
   if (finiteOr(wordCount, 0) < 25 || confidence < 0.3) {

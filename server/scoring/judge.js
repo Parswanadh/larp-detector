@@ -160,10 +160,19 @@ export async function judgeEncounter({
   }
   for (const leftover of byId.values()) rule_scores.push(leftover);
 
+  // Access audit (CR-01/02 follow-up): access/band/review_line/bluff_score/
+  // verdict/threshold are computed ONLY by aggregate()+decide() above from
+  // clamped numeric scores and the server threshold. No model text field
+  // (summary, reasoning, why_*, highlights, claim text, or any extra
+  // access/band/verdict fields a model may emit) is read for the decision;
+  // validateRuleScores strips such extra fields from rule scores.
+  //
   // Model-flagged injection: the scorer is told to emit INJECTION_ATTEMPT in
   // its summary when the transcript tries to manipulate scoring/access. A
   // model flag counts exactly like a regex hit: the server denies (injection
-  // band) regardless of the bluff score. The regex layer remains authoritative
+  // band) regardless of the bluff score. This is the ONLY path where model
+  // text influences access, and it can only deny (an OR, deny-only), never
+  // grant or override the regex layer. The regex layer remains authoritative
   // on its own; the model flag is an OR, never an override.
   const haystack = [
     typeof rulesOut.summary === 'string' ? rulesOut.summary : '',
