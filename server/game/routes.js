@@ -6,8 +6,9 @@ import { isAuthorized } from '../auth.js';
 import { ApiError, discardBody, notFound, sendJson, unauthorized, validationFailed } from '../rules/http.js';
 import { slugify } from '../rules/validate.js';
 import { transaction, nowIso } from '../db.js';
-import { getScenario, getSessionLine, getThreshold, publicScenario, rowToScenario, sessionLineTexts, setThreshold, upsertSessionLine } from './db.js';
+import { getRealtimeMintCount, getScenario, getSessionLine, getThreshold, publicScenario, releaseRealtimeMint, reserveRealtimeMint, rowToScenario, sessionLineTexts, setThreshold, upsertSessionLine } from './db.js';
 import { extractTopicAndReply, generateGreeting, generateReviewLines } from '../voice/lines.js';
+import { WEBRTC_URL, buildVoiceCue, createRealtimeMinter, realtimeEnabled, realtimeModel, realtimeVoice, REALTIME_MAX_MINTS_PER_SESSION, REALTIME_TURN_DETECTION, REALTIME_TOOLS } from '../voice/realtime.js';
 import { createTts } from '../voice/tts.js';
 import { startWarmTimer, warmOnce } from '../voice/warm.js';
 import { RateLimiter, clientIp } from './limits.js';
@@ -146,6 +147,19 @@ export function createGameHandler(opts={}) {
     throw Object.assign(new Error('tts_unavailable'), { code: 'tts_unavailable', status: 503 });
   };
   const evictTtsText = (text) => { try { resolveTts()?.evictText?.(text); } catch {} };
+  // --- realtime (own paths: deps.realtimeMint|opts.realtime* in tests, env+keyfile in prod) ---
+  let _defaultMinter = null;
+  const resolveRealtimeMint = async ({ sessionId, scenario, topic }) => {
+    const model = opts.realtimeModel || process.env.REALTIME_MODEL || realtimeModel();
+    const args = { sessionId, scenario, topic, model, voice: opts.realtimeVoice || realtimeVoice() };
+    if (typeof deps.realtimeMint === 'function') return deps.realtimeMint(args);
+    if (typeof deps.realtime?.mint === 'function') return deps.realtime.mint(args);
+    if (typeof opts.realtimeMint === 'function') return opts.realtimeMint(args);
+    if (typeof opts.realtime?.mint === 'function') return opts.realtime.mint(args);
+    if (!_defaultMinter) _defaultMinter = createRealtimeMinter({ apiKey: opts.realtimeApiKey || opts.apiKey || undefined, fetchImpl: opts.realtimeFetch || deps.realtimeFetch || fetch, timeoutMs: opts.realtimeTimeoutMs });
+    return _defaultMinter.mint(args);
+  };
+  const realtimeUnavailable = () => new ApiError(503, 'realtime_unavailable', 'Realtime voice unavailable — use the clip voice flow');
   const warmTimer = startWarmTimer({ ai, models: opts.models, intervalMs: opts.warmIntervalMs });
   if (ai?.respond && !Array.isArray(ai.calls)) warmOnce({ ai, models: opts.models }).catch(() => {});
   const serverTiming = (parts) => parts.filter(([k, v]) => v != null && Number.isFinite(Number(v))).map(([k, v]) => `${k};dur=${Math.max(0, Math.round(Number(v)))}`).join(', ');
@@ -521,7 +535,7 @@ export function createGameHandler(opts={}) {
             const required=100-thUsed;
             const tm=rj.timings_ms||{};
             res.setHeader('Server-Timing', serverTiming([['extract',tm.extract||0],['stt',tm.transcribe||0],['llm',Math.max(tm.claims||0,tm.rules||0)],['total',tm.total||0]]));
-            return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[]});
+            return sendJson(res,200,{status:'done',access:rep.access,score,required,review_line:rep.review_line,highlights:rj.highlights||[],voice_cue:buildVoiceCue({access:rep.access,score,required,review_line:rep.review_line})});
           }
           // CR-06: done but its report row is gone — never claim `processing` forever.
           throw notFound('Session not found');
@@ -545,6 +559,30 @@ export function createGameHandler(opts={}) {
         const sessionId=rest[1];
         const row=requireSession(sessionId);
         if(!['created','topic_done'].includes(row.status)){ await drainRaw(req); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        // Realtime JSON topic path (contracts/realtime-api.md): no STT/ffmpeg, instant.
+        // Only application/json enters here; every other content-type keeps the audio path unchanged.
+        if (String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() === 'application/json') {
+          const t0 = Date.now();
+          const body = await readJsonOptional(req, { required: true });
+          for (const k of Object.keys(body)) if (!['topic', 'source'].includes(k)) throw bad([{ field: k, message: 'unknown field' }]);
+          if (typeof body.topic !== 'string') throw bad([{ field: 'topic', message: 'must be a string' }]);
+          if ([...body.topic].length > 200) throw bad([{ field: 'topic', message: 'must be at most 200 characters' }]);
+          if (body.source !== undefined && body.source !== 'realtime') throw bad([{ field: 'source', message: "must be 'realtime'" }]);
+          const topic = sanitizeTopicLocal(body.topic);
+          if (!topic) throw bad([{ field: 'topic', message: 'must contain at least one letter or digit' }]);
+          const scenario = getScenario(db, row.scenario_id);
+          const startLarp = scenario?.script?.start_larp || 'Alright, start LARPing about {topic}. Convince me.';
+          const bouncer_line = startLarp.split('{topic}').join(topic).replace(/\s+/g, ' ').trim().slice(0, 240);
+          transaction(db, () => {
+            const upd = db.prepare("UPDATE sessions SET status='topic_done', topic=?, topic_clip_path=NULL, updated_at=? WHERE id=? AND status IN ('created','topic_done')").run(topic, nowIso(), sessionId);
+            if (upd.changes === 0) throw new ApiError(409, 'already_submitted', 'Session already submitted');
+            db.prepare("INSERT INTO transcripts(session_id,phase,text) VALUES(?,?,?) ON CONFLICT(session_id,phase) DO UPDATE SET text=excluded.text").run(sessionId, 'topic', topic);
+            upsertSessionLine(db, sessionId, 'topic_reply', bouncer_line);
+          });
+          synthesizeSpeech(bouncer_line).catch(() => {});
+          res.setHeader('Server-Timing', serverTiming([['extract', 0], ['stt', 0], ['llm', 0], ['total', Date.now() - t0]]));
+          return sendJson(res, 200, { topic, bouncer_line });
+        }
         if(!aiConfigured()){ /* still validate media first via saveBody below, then 503 */ }
         const saveBody=await resolver.resolve('saveBody');
         let saved;
@@ -666,6 +704,42 @@ export function createGameHandler(opts={}) {
           throw new ApiError(503,'busy','Server busy, please try again');
         }
         return sendJson(res,202,{status:'processing'});
+      }
+      if(rest.length===3 && rest[2]==='realtime' && method==='POST'){
+        const erl=await checkExpensive(req);
+        if(!erl.ok){ res.setHeader('Retry-After',String(erl.retryAfter)); await drainRaw(req).catch(()=>{}); throw new ApiError(429,'rate_limited','Too many requests'); }
+        const sessionId=rest[1];
+        const row=requireSession(sessionId);
+        if(!['created','topic_done'].includes(row.status)){ await drainRaw(req).catch(()=>{}); throw new ApiError(409,'already_submitted','Session already submitted'); }
+        if(!realtimeEnabled()){ await drainRaw(req).catch(()=>{}); throw realtimeUnavailable(); }
+        // Drain any (ignored) body bounded, then mint. Client sends no body.
+        await drainRaw(req).catch(()=>{});
+        if(getRealtimeMintCount(db, sessionId) >= REALTIME_MAX_MINTS_PER_SESSION){
+          res.setHeader('Retry-After','60'); throw new ApiError(429,'rate_limited','Realtime session limit reached for this session');
+        }
+        const reserved = reserveRealtimeMint(db, sessionId, REALTIME_MAX_MINTS_PER_SESSION);
+        if(reserved === null){ res.setHeader('Retry-After','60'); throw new ApiError(429,'rate_limited','Realtime session limit reached for this session'); }
+        const scenario=getScenario(db,row.scenario_id);
+        let minted;
+        try {
+          minted = await resolveRealtimeMint({ sessionId, scenario, topic: row.topic || '' });
+        } catch { releaseRealtimeMint(db, sessionId); throw realtimeUnavailable(); }
+        const value = minted?.client_secret?.value;
+        const expires_at = minted?.client_secret?.expires_at;
+        if(typeof value !== 'string' || !value.trim() || !Number.isFinite(Number(expires_at))){
+          releaseRealtimeMint(db, sessionId); throw realtimeUnavailable();
+        }
+        res.setHeader('Cache-Control','no-store');
+        return sendJson(res,200,{
+          client_secret:{value, expires_at:Number(expires_at)},
+          model: minted?.model || realtimeModel(),
+          session_hints:{
+            turn_detection:{...REALTIME_TURN_DETECTION},
+            tools: REALTIME_TOOLS.map(t=>JSON.parse(JSON.stringify(t))),
+            voice: realtimeVoice(),
+          },
+          webrtc_url: WEBRTC_URL,
+        });
       }
       if(rest.length===3 && rest[2]==='speak' && method==='POST'){
         const erl=await checkExpensive(req);

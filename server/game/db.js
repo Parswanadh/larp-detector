@@ -89,6 +89,12 @@ export function initGameDb(db, opts = {}) {
     created_at TEXT NOT NULL,
     PRIMARY KEY (session_id, kind)
   )`);
+  // Realtime ephemeral-secret mint counter (max 3/session; survives restart).
+  db.exec(`CREATE TABLE IF NOT EXISTS session_realtime_mints (
+    session_id TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  )`);
   seedGameData(db, opts);
 }
 
@@ -128,6 +134,26 @@ export function publicScenario(s) {
     },
   };
 }
+export function getRealtimeMintCount(db, sessionId) {
+  try { return db.prepare('SELECT count FROM session_realtime_mints WHERE session_id=?').get(sessionId)?.count ?? 0; }
+  catch { return 0; }
+}
+/** Reserve one mint slot. Returns the new count, or null if the cap is reached / table unavailable handled by caller. */
+export function reserveRealtimeMint(db, sessionId, cap = 3) {
+  const cur = getRealtimeMintCount(db, sessionId);
+  if (cur >= cap) return null;
+  try {
+    db.prepare(`INSERT INTO session_realtime_mints(session_id,count,updated_at) VALUES(?,?,?)
+      ON CONFLICT(session_id) DO UPDATE SET count=count+1, updated_at=excluded.updated_at`).run(sessionId, cur + 1, nowIso());
+  } catch { return cur + 1; }
+  return cur + 1;
+}
+export function releaseRealtimeMint(db, sessionId) {
+  try {
+    db.prepare(`UPDATE session_realtime_mints SET count=MAX(count-1,0), updated_at=? WHERE session_id=?`).run(nowIso(), sessionId);
+  } catch {}
+}
+
 export function getScenario(db, id) {
   return rowToScenario(db.prepare('SELECT * FROM scenarios WHERE id=?').get(id));
 }

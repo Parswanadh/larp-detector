@@ -43,7 +43,7 @@ export function createFakeAi({ topic, respond } = {}) {
 }
 
 export function createFakeDeps(over = {}) {
-  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[] };
+  const calls = { extractAudio:[], transcribeClip:[], judgeEncounter:[], saveBody:[], removeFile:[], sweepDir:[], tts:[], realtimeMint:[] };
   const judgeResult = over.judgeResult;
   const ai = over.ai || createFakeAi({ topic: over.topic, respond: over.respond });
   const deps = {
@@ -105,6 +105,14 @@ export function createFakeDeps(over = {}) {
       return Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.from(String(text||''), 'utf8')]);
     },
     tts: null, // wired below (needs calls)
+    // Fake Realtime ephemeral-secret minter. Override via over.realtimeMint(args)
+    // or over.realtimeFail=true to exercise the 503 fallback.
+    async realtimeMint(args) {
+      calls.realtimeMint.push(args);
+      if (over.realtimeMint) return over.realtimeMint(args);
+      if (over.realtimeFail) { const e = new Error('realtime_unavailable'); e.code = 'realtime_unavailable'; e.status = 503; throw e; }
+      return { client_secret: { value: 'ek_fake_realtime_secret', expires_at: Math.floor(Date.now() / 1000) + 600 }, model: args?.model || 'gpt-realtime-2.1-mini' };
+    },
   };
   deps.tts = { synthesize: (text) => deps.ttsSynthesize(text), evictText() {}, clear() {}, cacheSize: () => calls.tts.length };
   if(over.saveBody) deps.saveBody=over.saveBody;
