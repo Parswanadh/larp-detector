@@ -209,32 +209,37 @@ test('queue full on submit -> 503 busy and claim rolled back to topic_done (veri
   } finally { release?.(); await close(); }
 });
 test('step timeout: session -> error, late judge result does NOT overwrite with done (verified)', async () => {
-  let lateDone = false;
+  // Controllable gate instead of sleep(300)+sleep(450) wall-clock waits:
+  // the judge completes exactly when released, whenever that is.
+  let lateDone = false; let release; const gateP = new Promise((r) => { release = r; });
   const { app, close } = await start({
-    judgeResult: async () => { await sleep(300); lateDone = true; return judgeOk(); },
+    judgeResult: async () => { await gateP; lateDone = true; return judgeOk(); },
   }, { stepTimeoutMs: 60, jobTimeoutMs: 5000 });
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
     const err = await pollUntil(app, id, (b) => b.status === 'error' || b.status === 'done', 4000);
     assert.equal(err.status, 'error');
-    await sleep(450);
+    assert.equal(lateDone, false, 'judge still gated at timeout');
+    release();
+    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
     assert.equal(lateDone, true, 'underlying judge kept running after the timeout (background work)')
     assert.equal((await poll(app, id)).body.status, 'error', 'late result must not publish over error');
-  } finally { await close(); }
+  } finally { release?.(); await close(); }
 });
 test('R2-04 step timeout should cancel/abandon background work, not just free the queue slot', { todo: 'R2-04 withTimeout is Promise.race only; no AbortSignal is passed to extract/transcribe/judge, so timed-out AI work continues (cost + overshoot past JOB_CONCURRENCY) and late file writes can resurrect deleted temp files' }, async () => {
-  let lateDone = false;
+  let lateDone = false; let release; const gateP = new Promise((r) => { release = r; });
   const { app, close } = await start({
-    judgeResult: async () => { await sleep(300); lateDone = true; return judgeOk(); },
+    judgeResult: async () => { await gateP; lateDone = true; return judgeOk(); },
   }, { stepTimeoutMs: 60, jobTimeoutMs: 5000 });
   try {
     const id = await makeSession(app); await doTopic(app, id);
     assert.equal((await jpost(app, `/api/sessions/${id}/submit`, CLIP)).status, 202);
     await pollUntil(app, id, (b) => b.status === 'error', 4000);
-    await sleep(450); // past the abandoned judge's 300ms completion
+    release(); // let the abandoned judge run to completion, whenever that is
+    for (let i = 0; i < 200 && !lateDone; i++) await sleep(5);
     assert.equal(lateDone, false, 'timed-out step should have been cancelled');
-  } finally { await close(); }
+  } finally { release?.(); await close(); }
 });
 
 // ---------- #28 processing-session lifecycle ----------
