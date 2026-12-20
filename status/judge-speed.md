@@ -74,3 +74,7 @@ eval/**, qa/latency/judge/**, docs/JUDGE-SPEED.md, this file. Deadline 18:50.
 ## Final (18:14)
 - `npm test`: 559 tests, 556 pass, 0 fail, 3 todo.
 - PR: https://github.com/Parswanadh/larp-detector/pull/54 (base main, not merged).
+- Integrator confirmed spend limit (429 at 18:14): live "after" numbers are
+  NOT MEASURED (no retries). Added `qa/latency/judge/run.mjs` wrapper so the
+  paired bench is one command after the limit is raised (`--dry-run` verified
+  offline; resolves the eval-runner dirs + shared transcript cache).

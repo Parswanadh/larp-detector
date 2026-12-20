@@ -223,10 +223,12 @@ $0.004–0.006 total. After: +≤1 hedged shard call on tail clips only
 
 ## Next (when the key's spend limit is raised)
 
-1. Re-run the paired bench: `env -u OPENAI_API_KEY
-   OPENAI_API_KEY_FILE=<key> JUDGE_BENCH_TRANSCRIPTS=/tmp/opencode/judge-latency-transcripts.json
-   node qa/latency/judge/bench.mjs --label js-after` (results/audio dirs as in
-   RESULTS.md) and fill in the live before/after table this round could not.
+1. Re-run the paired bench in one command (wrapper auto-fills the eval-runner
+   results/audio dirs and the shared transcript cache; `--dry-run` prints the
+   resolved bench command without running it):
+   `env -u OPENAI_API_KEY OPENAI_API_KEY_FILE=<key> node qa/latency/judge/run.mjs --label js-after`
+   and fill in the live before/after table this round could not. Until the
+   limit is raised, treat all "after" live numbers as **NOT MEASURED**.
 2. A/B `RULES_REASONING_EFFORT=none` and `CLAIMS_ESCALATE_TIMEOUT_MS=1200`
    under the noise guard above; only then consider default changes.
 3. live-server: wire `sniffAudioOnly` into the submit job (one line, mirroring
