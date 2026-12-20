@@ -1,0 +1,137 @@
+From 4e38c28f4ef1a2fb94cc85b1de12edaac6df74bd Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:35:59 +0530
+Subject: [PATCH 18/20] feat(ui): mic requested in the Enter click, defensive
+ persona facts (Briefing), friendly mic copy
+
+---
+ client/src/App.tsx            |  7 ++++++-
+ client/src/lib/facts.test.ts  | 26 ++++++++++++++++++++++++++
+ client/src/lib/facts.ts       | 17 +++++++++++++++++
+ client/src/pages/Briefing.tsx |  6 ++++--
+ client/src/pages/Landing.tsx  |  2 +-
+ 5 files changed, 54 insertions(+), 4 deletions(-)
+ create mode 100644 client/src/lib/facts.test.ts
+ create mode 100644 client/src/lib/facts.ts
+
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index 31c7aa8..e55189f 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -205,7 +205,12 @@ export function App() {
+       {game.phase === 'landing' && (
+         <div className="bg-[#0A090B]/48 min-h-screen relative z-10">
+           <Landing
+-            onEnter={() => void game.startBriefing()}
++            onEnter={() => {
++              // Mic (+ audio unlock) is requested INSIDE the Enter click: hands-free from the first second.
++              void mic.request();
++              try { const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext; if (AC) { const c = new AC(); void c.resume().finally(() => void c.close()); } } catch { /* ignore */ }
++              void game.startBriefing();
++            }}
+             busy={game.busy}
+             error={game.error}
+             backendMeta={game.backendMeta}
+diff --git a/client/src/lib/facts.test.ts b/client/src/lib/facts.test.ts
+new file mode 100644
+index 0000000..c5d08c2
+--- /dev/null
++++ b/client/src/lib/facts.test.ts
+@@ -0,0 +1,26 @@
++// Run: node --experimental-strip-types --test src/lib/facts.test.ts
++// @ts-ignore
++import { test } from 'node:test';
++// @ts-ignore
++import assert from 'node:assert/strict';
++import { safeFacts } from './facts.ts';
++
++test('hides leaked persona rules, keeps flavour, truncates, caps at 4', () => {
++  const out = safeFacts([
++    'VOICE: earnest, flustered, speaks in short bursts',
++    "CALLBACK RULE: repeat the player's topic words exactly",
++    'NEVER break character',
++    'Keep every reply under 25 words',
++    'Your name is on the list, barely.',
++    'x'.repeat(200),
++    'Carries a brass lantern',
++    'Owes the doorman a favour',
++    'Fifth flavour line',
++    42,
++  ]);
++  assert.equal(out.length, 4);
++  assert.equal(out[0], 'Your name is on the list, barely.');
++  assert.ok(out[1].length <= 90 && out[1].endsWith('…'));
++  assert.ok(!out.some((x) => /VOICE|RULE|NEVER|Keep every/.test(x)));
++});
++test('non-array input is empty', () => { assert.deepEqual(safeFacts(null), []); assert.deepEqual(safeFacts('x'), []); });
+diff --git a/client/src/lib/facts.ts b/client/src/lib/facts.ts
+new file mode 100644
+index 0000000..4af95c9
+--- /dev/null
++++ b/client/src/lib/facts.ts
+@@ -0,0 +1,17 @@
++/** Defensive filter for character_card.facts: backends once leaked LLM style rules here.
++ *  Only short, plain, player-facing flavour lines survive (max 4, ≤ 90 chars). */
++const INSTRUCTION_RE = /^(voice|rule|rules|callback|never|always|keep every|style|tone|persona|do not|don't|avoid|must|speak|respond|reply|use)\b/i;
++export function safeFacts(facts: unknown, max = 4, maxLen = 90): string[] {
++  if (!Array.isArray(facts)) return [];
++  const out: string[] = [];
++  for (const f of facts) {
++    if (typeof f !== 'string') continue;
++    const t = f.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
++    if (!t) continue;
++    if (/^[A-Z][A-Z _-]{2,}:/.test(t)) continue; // 'VOICE:' / 'CALLBACK RULE:' style prefixes
++    if (INSTRUCTION_RE.test(t)) continue;
++    out.push(t.length > maxLen ? `${t.slice(0, maxLen - 1).trimEnd()}…` : t);
++    if (out.length >= max) break;
++  }
++  return out;
++}
+diff --git a/client/src/pages/Briefing.tsx b/client/src/pages/Briefing.tsx
+index 77e727e..aba09d3 100644
+--- a/client/src/pages/Briefing.tsx
++++ b/client/src/pages/Briefing.tsx
+@@ -3,6 +3,7 @@ import gsap from 'gsap';
+ import type { Scenario } from '../types/game';
+ import { DialogueBox } from '../components/DialogueBox';
+ import { tavernAudio } from '../audio/tavernAudio';
++import { safeFacts } from '../lib/facts';
+ 
+ interface BriefingProps {
+   scenario: Scenario;
+@@ -37,6 +38,7 @@ export function Briefing({
+   }, [scenario.scenario_id]);
+ 
+   const card = scenario.character_card;
++  const facts = safeFacts(card?.facts);
+ 
+   return (
+     <div
+@@ -74,9 +76,9 @@ export function Briefing({
+             </div>
+             <p className="font-sans text-sm text-[#F5F0E8]/90">{card.invitation}</p>
+             <p className="font-sans text-sm text-[#858087]">{card.reason}</p>
+-            {card.facts.length > 0 && (
++            {facts.length > 0 && (
+               <ul className="pt-1 space-y-1.5">
+-                {card.facts.map((fact, idx) => (
++                {facts.map((fact, idx) => (
+                   <li
+                     key={idx}
+                     className="font-mono text-[11px] text-[#F5F0E8]/80 flex items-start gap-2.5"
+diff --git a/client/src/pages/Landing.tsx b/client/src/pages/Landing.tsx
+index 4d828b8..45aa901 100644
+--- a/client/src/pages/Landing.tsx
++++ b/client/src/pages/Landing.tsx
+@@ -131,7 +131,7 @@ export function Landing({
+         <div className="hero-stagger flex flex-wrap items-center justify-center gap-6 font-mono text-[10px] tracking-[0.22em] uppercase text-[#858087]">
+           <span className="inline-flex items-center gap-2">
+             <Mic className="w-3.5 h-3.5 text-[#BB2649]" />
+-            Microphone Required
++            Your mic is on when you walk in
+           </span>
+           <span className="inline-flex items-center gap-2">
+             <Clock className="w-3.5 h-3.5 text-[#BB2649]" />
+-- 
+2.43.0
+

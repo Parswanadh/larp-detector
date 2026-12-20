@@ -1,0 +1,64 @@
+From 2280b89bb86f63e283475bcc6647750b185a0f24 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:05:09 +0530
+Subject: [PATCH 10/20] fix(realtime): ref-based level meter + skipSpeech noop
+ for unified shape
+
+---
+ client/src/hooks/useRealtimeVoice.ts | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/client/src/hooks/useRealtimeVoice.ts b/client/src/hooks/useRealtimeVoice.ts
+index e4d006e..fcc3070 100644
+--- a/client/src/hooks/useRealtimeVoice.ts
++++ b/client/src/hooks/useRealtimeVoice.ts
+@@ -56,7 +56,8 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+   const [rtPhase, setRtPhase] = useState<RtPhase>('idle');
+   const [caption, setCaption] = useState('');
+   const [playerCaption, setPlayerCaption] = useState('');
+-  const [level, setLevel] = useState(0);
++  // Level in a ref (no per-tick React renders); consumers read it from rAF.
++  const levelRef = useRef(0);
+   const [isRecording, setIsRecording] = useState(false);
+   const [recordingKind, setRecordingKind] = useState<'topic' | 'larp' | null>(null);
+   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
+@@ -174,7 +175,7 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+       const buf = new Uint8Array(analyser.fftSize);
+       analyser.getByteTimeDomainData(buf);
+       const rms = rmsOfBytes(buf);
+-      setLevel(Math.min(1, rms * 3));
++      levelRef.current = Math.min(1, rms * 3);
+       if (!recording && rms > 0.02 && !firstAudioRef.current) {
+         firstAudioRef.current = true;
+         step('startToFirstBouncerAudioMs', 'startClick');
+@@ -217,7 +218,7 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     recorderRef.current = null; manualStopRef.current = null;
+     closeTransport();
+     setIsRecording(false); setRecordingKind(null); setPreviewStream(null);
+-    setLevel(0); setElapsedSeconds(0);
++    levelRef.current = 0; setElapsedSeconds(0);
+     rtStateRef.current = initialRtState();
+     setPhase('idle');
+   }, [closeTransport, setPhase]);
+@@ -329,7 +330,7 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     }
+     window.clearInterval(vadTimer);
+     recorderRef.current = null; manualStopRef.current = null;
+-    setIsRecording(false); setRecordingKind(null); setElapsedSeconds(0); setLevel(0);
++    setIsRecording(false); setRecordingKind(null); setElapsedSeconds(0); levelRef.current = 0;
+     void reason;
+     if (!alive()) return;
+     if (!blob.size) {
+@@ -553,7 +554,8 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     rtPhase,
+     caption,
+     playerCaption,
+-    level,
++    levelRef,
++    skipSpeech: () => {},
+     isRecording,
+     recordingKind,
+     tapFallback: false,
+-- 
+2.43.0
+

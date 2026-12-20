@@ -1,0 +1,44 @@
+From 10b7f565cfe5c2024550d3d760ebb2908b8dbbdc Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:16:17 +0530
+Subject: [PATCH 12/20] fix(voice): preserve latency_ms/degraded on
+ non-interject factcheck responses
+
+---
+ client/src/voice/liveFactCheck.ts | 14 ++++----------
+ 1 file changed, 4 insertions(+), 10 deletions(-)
+
+diff --git a/client/src/voice/liveFactCheck.ts b/client/src/voice/liveFactCheck.ts
+index c3e18d9..0e4e30b 100644
+--- a/client/src/voice/liveFactCheck.ts
++++ b/client/src/voice/liveFactCheck.ts
+@@ -51,22 +51,16 @@ const KINDS: LiveKind[] = ['challenge', 'probe', 'nod'];
+ export function normalizeFactCheck(raw: unknown): FactCheckResponse | null {
+   if (!raw || typeof raw !== 'object') return null;
+   const r = raw as Record<string, unknown>;
+-  if (r.interject !== true) return { seq: Number(r.seq ?? 0), interject: false, kind: null, cue: null };
++  const base = { seq: Number(r.seq ?? 0), latency_ms: Number.isFinite(Number(r.latency_ms)) ? Number(r.latency_ms) : undefined, degraded: r.degraded === true };
++  if (r.interject !== true) return { ...base, interject: false, kind: null, cue: null };
+   const cue = typeof r.cue === 'string' ? r.cue.trim() : '';
+-  if (!cue) return { seq: Number(r.seq ?? 0), interject: false, kind: null, cue: null };
++  if (!cue) return { ...base, interject: false, kind: null, cue: null };
+   let kind: LiveKind | null = KINDS.includes(r.kind as LiveKind) ? (r.kind as LiveKind) : null;
+   if (!kind) {
+     const m = cue.match(/^\[LIVE-CHECK:(challenge|probe|nod)\]/i);
+     kind = m ? (m[1].toLowerCase() as LiveKind) : 'challenge';
+   }
+-  return {
+-    seq: Number(r.seq ?? 0),
+-    interject: true,
+-    kind,
+-    cue,
+-    latency_ms: Number.isFinite(Number(r.latency_ms)) ? Number(r.latency_ms) : undefined,
+-    degraded: r.degraded === true,
+-  };
++  return { ...base, interject: true, kind, cue };
+ }
+ 
+ /** Thin HTTP client for POST /api/sessions/:id/factcheck. Returns null on any failure (fail silent). */
+-- 
+2.43.0
+

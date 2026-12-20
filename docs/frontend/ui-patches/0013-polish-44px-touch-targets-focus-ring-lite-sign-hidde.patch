@@ -1,0 +1,52 @@
+From 4e51057ec8173deea7935fd23b1dd0ca7fe1c84d Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:19:44 +0530
+Subject: [PATCH 13/20] polish: 44px touch targets, focus ring, lite sign
+ hidden on phones
+
+---
+ client/src/components/LiteBackdrop.tsx | 2 +-
+ client/src/pages/Encounter.tsx         | 2 +-
+ client/src/styles/index.css            | 3 +++
+ 3 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/client/src/components/LiteBackdrop.tsx b/client/src/components/LiteBackdrop.tsx
+index fd3e7ad..7318f3a 100644
+--- a/client/src/components/LiteBackdrop.tsx
++++ b/client/src/components/LiteBackdrop.tsx
+@@ -4,7 +4,7 @@ export function LiteBackdrop() {
+   return (
+     <div className="fixed inset-0 z-0 overflow-hidden" aria-hidden="true"
+       style={{ background: 'radial-gradient(ellipse at 50% 38%, #2a1626 0%, #1b1220 42%, #0A090B 78%)' }}>
+-      <div className="absolute left-1/2 top-[4%] -translate-x-1/2 text-center pointer-events-none select-none opacity-75">
++      <div className="absolute left-1/2 top-[4%] -translate-x-1/2 text-center pointer-events-none select-none opacity-75 hidden sm:block">
+         <div className="border border-[#BB2649]/40 px-4 py-1.5 shadow-[0_0_24px_rgba(187,38,73,0.28)]">
+           <span className="text-[9px] sm:text-[10px] tracking-[0.3em] uppercase text-[#F5F0E8]/75" style={{ fontFamily: '"Cinzel", Georgia, serif' }}>Bluff Your Way In</span>
+         </div>
+diff --git a/client/src/pages/Encounter.tsx b/client/src/pages/Encounter.tsx
+index c6e56a8..cc869a9 100644
+--- a/client/src/pages/Encounter.tsx
++++ b/client/src/pages/Encounter.tsx
+@@ -135,7 +135,7 @@ export function Encounter({
+             tavernAudio.playUIClick();
+             onAbandon();
+           }}
+-          className="pointer-events-auto inline-flex items-center gap-2 font-mono text-[10px] tracking-[0.22em] uppercase text-[#858087] hover:text-[#F5F0E8] bg-[#0A090B]/60 px-3 py-1.5 border border-[#F5F0E8]/12 transition-colors"
++          className="pointer-events-auto inline-flex items-center gap-2 min-h-[44px] font-mono text-[10px] tracking-[0.22em] uppercase text-[#F5F0E8]/75 hover:text-[#F5F0E8] bg-[#0A090B]/70 px-3 py-1.5 border border-[#F5F0E8]/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#E7C882]"
+         >
+           <LogOut className="w-3 h-3" />
+           Leave
+diff --git a/client/src/styles/index.css b/client/src/styles/index.css
+index 6b5486d..cfb6904 100644
+--- a/client/src/styles/index.css
++++ b/client/src/styles/index.css
+@@ -84,3 +84,6 @@ body,
+ /* Verdict scrim: dark gradient behind the finale text (WCAG AA over any scene state). */
+ .verdict-scrim { background: linear-gradient(to top, rgba(10,9,11,0.96) 0%, rgba(10,9,11,0.9) 45%, rgba(10,9,11,0.62) 80%, rgba(10,9,11,0.45) 100%); animation: scrim-in 450ms ease-out both; }
+ @keyframes scrim-in { from { opacity: 0; } to { opacity: 1; } }
++
++/* Keyboard focus ring everywhere (cinematic gold, visible on dark). */
++button:focus-visible, a:focus-visible { outline: 2px solid #E7C882; outline-offset: 2px; }
+-- 
+2.43.0
+

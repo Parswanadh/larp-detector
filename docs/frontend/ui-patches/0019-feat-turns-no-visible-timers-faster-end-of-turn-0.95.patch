@@ -1,0 +1,214 @@
+From db19ee8e6991481360eddac7af08422861c09290 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:38:24 +0530
+Subject: [PATCH 19/20] feat(turns): no visible timers, faster end-of-turn
+ (0.95s/1.8s, ?silence_ms=), 250ms post-speech guard, default voice=pipeline
+ (realtime opt-in)
+
+---
+ client/src/hooks/useConversationalVoice.ts |  6 ++++-
+ client/src/hooks/useUnifiedVoice.ts        |  4 +++-
+ client/src/pages/Encounter.tsx             | 26 ++++------------------
+ client/src/pages/Landing.tsx               |  7 ++----
+ client/src/styles/index.css                |  2 +-
+ client/src/voice/conversation.ts           |  4 ++--
+ client/src/voice/flow.sequence.test.ts     | 21 +++++++++++++++++
+ 7 files changed, 38 insertions(+), 32 deletions(-)
+
+diff --git a/client/src/hooks/useConversationalVoice.ts b/client/src/hooks/useConversationalVoice.ts
+index 2ddcb66..d60fc56 100644
+--- a/client/src/hooks/useConversationalVoice.ts
++++ b/client/src/hooks/useConversationalVoice.ts
+@@ -235,7 +235,9 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+       recStream = new MediaStream(tracks); // audio-only topic: tiny + fast (~32 kbps)
+     }
+     stopSpeaking();
+-    const preset = kind === 'topic' ? (o.fast ? VAD_PRESETS.fastTopic : VAD_PRESETS.topic) : (o.fast ? VAD_PRESETS.fastLarp : VAD_PRESETS.larp);
++    const urlSil = Number(new URLSearchParams(window.location.search).get('silence_ms')) || 0;
++    const preset0 = kind === 'topic' ? (o.fast ? VAD_PRESETS.fastTopic : VAD_PRESETS.topic) : (o.fast ? VAD_PRESETS.fastLarp : VAD_PRESETS.larp);
++    const preset = urlSil >= 300 ? { ...preset0, silenceEndMs: urlSil } : preset0;
+     const handle = kind === 'topic'
+       ? recordAudioClip(recStream, { maxSeconds: Math.ceil(preset.maxMs / 1000), audioBitsPerSecond: 32_000 })
+       : recordVideoClip(recStream, { maxSeconds: Math.ceil(preset.maxMs / 1000) });
+@@ -328,6 +330,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+     dispatch('SESSION_READY');
+     await speakLine(greetingText, 'greeting');
+     if (!alive()) return;
++    await sleep(250); // post-speech guard: don't catch the tail of the bouncer's own voice
+     dispatch('SPEECH_DONE'); // -> listen_topic
+ 
+     // ---- topic (audio-only; VAD end uploads instantly) ----
+@@ -383,6 +386,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+       topicOk = true;
+     }
+     if (!alive() || !topicOk) return;
++    await sleep(250); // post-speech guard
+     dispatch('SPEECH_DONE'); // -> listen_larp
+ 
+     // ---- LARP pitch (video+audio, low bitrate) ----
+diff --git a/client/src/hooks/useUnifiedVoice.ts b/client/src/hooks/useUnifiedVoice.ts
+index bea0640..d4b6955 100644
+--- a/client/src/hooks/useUnifiedVoice.ts
++++ b/client/src/hooks/useUnifiedVoice.ts
+@@ -34,7 +34,9 @@ function browserCanRealtime(): { hasRTC: boolean; hasMedia: boolean } {
+  */
+ export function useUnifiedVoice(opts: UseUnifiedVoiceOptions) {
+   const overrideRef = useRef<VoiceModeOverride>(
+-    typeof window !== 'undefined' ? parseVoiceMode(window.location.search) : 'auto'
++    // DEFAULT = pipeline (instant pooled greeting, mic gated while the bouncer talks, no echo self-interruption).
++    // Realtime is opt-in via ?voice=realtime until the hybrid hand-over lands (see docs/frontend/UI-POLISH.md).
++    typeof window !== 'undefined' ? (parseVoiceMode(window.location.search) === 'auto' ? 'pipeline' : parseVoiceMode(window.location.search)) : 'pipeline'
+   );
+   const initialMode = useCallback((): VoiceMode => {
+     const { hasRTC, hasMedia } = browserCanRealtime();
+diff --git a/client/src/pages/Encounter.tsx b/client/src/pages/Encounter.tsx
+index 82d7c06..09359b3 100644
+--- a/client/src/pages/Encounter.tsx
++++ b/client/src/pages/Encounter.tsx
+@@ -4,11 +4,8 @@ import type { GamePhase, RecordingState, Scenario } from '../types/game';
+ import { DialogueBox } from '../components/DialogueBox';
+ import { MicrophoneVisualizer } from '../components/MicrophoneVisualizer';
+ import { RecordingIndicator } from '../components/RecordingIndicator';
+-import { Countdown } from '../components/Countdown';
+ import { tavernAudio } from '../audio/tavernAudio';
+ 
+-const TOPIC_MAX_SECONDS = 15;
+-const LARP_MAX_SECONDS = 120;
+ 
+ interface EncounterProps {
+   phase: Extract<
+@@ -101,8 +98,7 @@ export function Encounter({
+     return () => window.removeEventListener('keydown', onKeyDown);
+   }, [phase, isNearBouncer, onBeginTopic]);
+ 
+-  const activeMax =
+-    phase === 'encounter_topic' ? TOPIC_MAX_SECONDS : LARP_MAX_SECONDS;
++  
+ 
+   return (
+     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6">
+@@ -211,13 +207,7 @@ export function Encounter({
+             </div>
+ 
+             <div className="flex items-center gap-4">
+-              {recorder.isRecording && (
+-                <Countdown
+-                  remainingSeconds={recorder.remainingSeconds}
+-                  maxSeconds={activeMax}
+-                />
+-              )}
+-
++              
+               {handsFree && tapFallback && !recorder.isRecording ? (
+                 <button
+                   type="button"
+@@ -294,13 +284,7 @@ export function Encounter({
+                 }
+               />
+ 
+-              <Countdown
+-                remainingSeconds={
+-                  recorder.isRecording ? recorder.remainingSeconds : LARP_MAX_SECONDS
+-                }
+-                maxSeconds={LARP_MAX_SECONDS}
+-              />
+-            </div>
++                          </div>
+ 
+             <div className="py-2 bg-[#141016]/70 border border-[#F5F0E8]/8 flex items-center justify-center">
+               <MicrophoneVisualizer
+@@ -322,9 +306,7 @@ export function Encounter({
+             </p>
+ 
+             <div className="flex flex-wrap items-center justify-between gap-3">
+-              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-[#858087]">
+-                Suggested: 30–90s · Hard limit: 2:00
+-              </p>
++              <span />
+ 
+               {handsFree && tapFallback && !recorder.isRecording ? (
+                 <button
+diff --git a/client/src/pages/Landing.tsx b/client/src/pages/Landing.tsx
+index 45aa901..5e33231 100644
+--- a/client/src/pages/Landing.tsx
++++ b/client/src/pages/Landing.tsx
+@@ -1,6 +1,6 @@
+ import { useEffect, useRef } from 'react';
+ import gsap from 'gsap';
+-import { Mic, Clock, Volume2, VolumeX } from 'lucide-react';
++import { Mic, Volume2, VolumeX } from 'lucide-react';
+ import type { BackendMeta } from '../types/game';
+ import { tavernAudio } from '../audio/tavernAudio';
+ 
+@@ -133,10 +133,7 @@ export function Landing({
+             <Mic className="w-3.5 h-3.5 text-[#BB2649]" />
+             Your mic is on when you walk in
+           </span>
+-          <span className="inline-flex items-center gap-2">
+-            <Clock className="w-3.5 h-3.5 text-[#BB2649]" />
+-            About 2–3 Minutes
+-          </span>
++          
+         </div>
+       </div>
+     </div>
+diff --git a/client/src/styles/index.css b/client/src/styles/index.css
+index cfb6904..fd1205d 100644
+--- a/client/src/styles/index.css
++++ b/client/src/styles/index.css
+@@ -82,7 +82,7 @@ body,
+ .mic-bar { transform: scaleY(0.12); opacity: 0.45; will-change: transform; transition: transform 80ms ease-out, opacity 120ms linear; }
+ 
+ /* Verdict scrim: dark gradient behind the finale text (WCAG AA over any scene state). */
+-.verdict-scrim { background: linear-gradient(to top, rgba(10,9,11,0.96) 0%, rgba(10,9,11,0.9) 45%, rgba(10,9,11,0.62) 80%, rgba(10,9,11,0.45) 100%); animation: scrim-in 450ms ease-out both; }
++.verdict-scrim { background: linear-gradient(to top, rgba(10,9,11,0.9) 0%, rgba(10,9,11,0.78) 45%, rgba(10,9,11,0.4) 80%, rgba(10,9,11,0.15) 100%); animation: scrim-in 450ms ease-out both; }
+ @keyframes scrim-in { from { opacity: 0; } to { opacity: 1; } }
+ 
+ /* Keyboard focus ring everywhere (cinematic gold, visible on dark). */
+diff --git a/client/src/voice/conversation.ts b/client/src/voice/conversation.ts
+index 6571685..0ec1d29 100644
+--- a/client/src/voice/conversation.ts
++++ b/client/src/voice/conversation.ts
+@@ -85,8 +85,8 @@ export interface VadConfig {
+   startThreshold: number; endThreshold: number; minLevel: number;
+ }
+ export const VAD_PRESETS: Record<'topic' | 'larp' | 'fastTopic' | 'fastLarp', VadConfig> = {
+-  topic: { silenceEndMs: 1200, minSpeechMs: 400, maxMs: 15000, noSpeechMs: 8000, startThreshold: 0.045, endThreshold: 0.028, minLevel: 0.012 },
+-  larp: { silenceEndMs: 2500, minSpeechMs: 5000, maxMs: 90000, noSpeechMs: 0, startThreshold: 0.045, endThreshold: 0.028, minLevel: 0.012 },
++  topic: { silenceEndMs: 950, minSpeechMs: 600, maxMs: 15000, noSpeechMs: 8000, startThreshold: 0.045, endThreshold: 0.028, minLevel: 0.012 },
++  larp: { silenceEndMs: 1800, minSpeechMs: 4000, maxMs: 120000, noSpeechMs: 0, startThreshold: 0.045, endThreshold: 0.028, minLevel: 0.012 },
+   fastTopic: { silenceEndMs: 700, minSpeechMs: 300, maxMs: 8000, noSpeechMs: 5000, startThreshold: 0.03, endThreshold: 0.02, minLevel: 0.01 },
+   fastLarp: { silenceEndMs: 1200, minSpeechMs: 1000, maxMs: 20000, noSpeechMs: 0, startThreshold: 0.03, endThreshold: 0.02, minLevel: 0.01 },
+ };
+diff --git a/client/src/voice/flow.sequence.test.ts b/client/src/voice/flow.sequence.test.ts
+index c400168..2728117 100644
+--- a/client/src/voice/flow.sequence.test.ts
++++ b/client/src/voice/flow.sequence.test.ts
+@@ -71,3 +71,24 @@ test('judging fillers: narration lines are never spoken; thinking is a separate
+   const lines = fillerLines({ script: { judging_lines: ['The bouncer snaps her fingers.', '  ', 'A glitter ball turns.'], thinking: 'Hmm, let me think.' } });
+   assert.deepEqual(lines, ['The bouncer snaps her fingers.', 'A glitter ball turns.', 'Hmm, let me think.']);
+ });
++
++import { VAD_PRESETS, createVad } from './conversation.ts';
++test('turn-taking presets: topic ends ~1 s after speech, pitch ~1.8 s after >= 4 s of speech, silent 120 s cap', () => {
++  assert.equal(VAD_PRESETS.topic.silenceEndMs, 950);
++  assert.equal(VAD_PRESETS.topic.minSpeechMs, 600);
++  assert.equal(VAD_PRESETS.larp.silenceEndMs, 1800);
++  assert.equal(VAD_PRESETS.larp.minSpeechMs, 4000);
++  assert.equal(VAD_PRESETS.larp.maxMs, 120000);
++});
++test('topic VAD: ends after 950 ms of silence once 600 ms of speech was heard; resumed speech continues', () => {
++  const vad = createVad({ ...VAD_PRESETS.topic });
++  let t = 0; let snap = vad.push(0.001, t);
++  for (let i = 0; i < 10; i++) { t += 100; snap = vad.push(0.2, t); } // 1 s speech
++  for (let i = 0; i < 5; i++) { t += 100; snap = vad.push(0.001, t); } // 500 ms pause
++  assert.equal(snap.shouldEnd, false);
++  for (let i = 0; i < 3; i++) { t += 100; snap = vad.push(0.2, t); } // player resumes
++  assert.equal(snap.shouldEnd, false);
++  for (let i = 0; i < 10; i++) { t += 100; snap = vad.push(0.001, t); if (snap.shouldEnd) break; }
++  assert.equal(snap.phase, 'ended');
++  assert.ok(snap.silentMs >= 950 && snap.silentMs < 1100);
++});
+-- 
+2.43.0
+

@@ -1,0 +1,672 @@
+From 4427a3756febfc141d3c0b540005f4f6012e2f2e Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 17:56:02 +0530
+Subject: [PATCH 04/20] perf+flow: lazy memo 3D scene, ref-based mic meter,
+ session-line nudges, persona labels, playful copy, skip
+
+---
+ client/src/App.tsx                            | 17 ++++-
+ client/src/api/client.ts                      |  8 +-
+ .../src/components/MicrophoneVisualizer.tsx   | 74 +++++++++++--------
+ client/src/game/scenes/NightclubScene.tsx     | 28 +++++--
+ client/src/hooks/useConversationalVoice.ts    | 36 +++++----
+ client/src/pages/Briefing.tsx                 |  8 +-
+ client/src/pages/Encounter.tsx                | 39 ++++++----
+ client/src/pages/Judgment.tsx                 |  2 +-
+ client/src/pages/Preparation.tsx              |  2 +-
+ client/src/pages/Verdict.tsx                  |  2 +-
+ client/src/styles/index.css                   |  3 +
+ client/src/voice/conversation.ts              | 24 +++---
+ 12 files changed, 151 insertions(+), 92 deletions(-)
+
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index 1067b47..ce4d32c 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -1,5 +1,6 @@
+-import { useCallback, useEffect, useRef, useState } from 'react';
+-import { NightclubScene } from './game/scenes/NightclubScene';
++import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
++// Three.js/R3F live in their own chunk: UI is interactive before the 3D scene downloads.
++const NightclubScene = lazy(() => import('./game/scenes/NightclubScene').then((m) => ({ default: m.NightclubScene })));
+ import { useGameSession } from './hooks/useGameSession';
+ import { useMicrophone } from './hooks/useMicrophone';
+ import { useAudioRecorder } from './hooks/useAudioRecorder';
+@@ -42,6 +43,8 @@ export function App() {
+     if (!webgl.supported) console.warn(`[App] WebGL unavailable (${webgl.reason}) — using lite backdrop`);
+   }, [webgl]);
+ 
++  const onContextLost = useCallback(() => setSceneFailed(true), []);
++
+   const toggleMute = useCallback(() => {
+     setMuted((prev) => {
+       const next = !prev;
+@@ -175,6 +178,7 @@ export function App() {
+           fallback={<LiteBackdrop />}
+           onError={(err) => { console.error('[App] 3D scene crashed, switching to lite:', err); setSceneFailed(true); }}
+         >
++          <Suspense fallback={<LiteBackdrop />}>
+           <NightclubScene
+             canWalk={game.phase === 'encounter_approach'}
+             isInterrogating={isInterrogating}
+@@ -182,8 +186,9 @@ export function App() {
+             bouncerMood={bouncerMood}
+             admissionMode={admissionMode}
+             onProximityChange={setIsNearBouncer}
+-            onContextLost={() => setSceneFailed(true)}
++            onContextLost={onContextLost}
+           />
++          </Suspense>
+         </ErrorBoundary>
+       )}
+       {DEBUG_MODE && <DebugOverlay />}
+@@ -208,6 +213,7 @@ export function App() {
+       {game.phase === 'briefing' && game.scenario && (
+         <Briefing
+           scenario={game.scenario}
++          greeting={game.greeting}
+           busy={game.busy}
+           error={game.error}
+           onContinue={() => void game.proceedToPreparation()}
+@@ -242,7 +248,10 @@ export function App() {
+             topic={game.topic}
+             bouncerLine={conv.caption || game.bouncerLine}
+             isNearBouncer={effectiveLite || isNearBouncer}
+-            micLevel={convActive && conv.isRecording ? conv.level : mic.level}
++            micLevel={mic.level}
++            micLevelRef={convActive ? conv.levelRef : undefined}
++            onSkipSpeech={conv.skipSpeech}
++            bouncerLabel={`THE BOUNCER · ${game.scenario.name.toUpperCase()}`}
+             recorder={{
+               isRecording: convActive ? conv.isRecording : recorder.isRecording,
+               elapsedSeconds: convActive ? conv.elapsedSeconds : recorder.elapsedSeconds,
+diff --git a/client/src/api/client.ts b/client/src/api/client.ts
+index c7ad3b2..91f2a32 100644
+--- a/client/src/api/client.ts
++++ b/client/src/api/client.ts
+@@ -134,9 +134,9 @@ export function formatFriendlyApiError(err: unknown): string {
+     case 'gone':
+       return 'Your spot at the rope expired. Start a fresh encounter.';
+     case 'topic_required':
+-      return 'Victor needs to hear your topic first.';
++      return 'The bouncer needs your topic before the big pitch.';
+     case 'already_submitted':
+-      return 'Your story is already with Victor. Checking the verdict…';
++      return 'Your pitch is already in. Hang tight — verdict incoming…';
+     case 'payload_too_large':
+       return 'That recording was too large for the door mic. Try a shorter pitch.';
+     case 'unsupported_media_type':
+@@ -148,7 +148,7 @@ export function formatFriendlyApiError(err: unknown): string {
+         ? `Too many requests at the door. Wait ${err.retryAfter}s and try again.`
+         : 'Too many requests at the door. Give it a moment and try again.';
+     case 'busy':
+-      return 'Victor is swamped right now. Try submitting again in a few seconds.';
++      return 'The door's packed tonight. Give it a few seconds and try again.';
+     case 'timeout':
+       return 'That took too long at the door. Give it another try.';
+     case 'ai_unavailable':
+@@ -156,7 +156,7 @@ export function formatFriendlyApiError(err: unknown): string {
+     case 'judging_failed':
+       return err.message || 'Judging failed. Please play again.';
+     case 'poll_timeout':
+-      return 'Victor is taking longer than usual to decide.';
++      return 'The bouncer's taking their sweet time. Poke again in a moment.';
+     case 'tts_unavailable':
+       return 'Voice is resting — the captions will carry it.';
+     default:
+diff --git a/client/src/components/MicrophoneVisualizer.tsx b/client/src/components/MicrophoneVisualizer.tsx
+index 7fbfc5a..6f38297 100644
+--- a/client/src/components/MicrophoneVisualizer.tsx
++++ b/client/src/components/MicrophoneVisualizer.tsx
+@@ -1,45 +1,55 @@
++import { useEffect, useRef } from 'react';
++
+ interface MicrophoneVisualizerProps {
+-  level: number;
++  /** Static level (Preparation). Ignored when levelRef is given. */
++  level?: number;
++  /** Live level source: bars are driven by rAF + direct DOM writes — zero React renders. */
++  levelRef?: { current: number };
+   active?: boolean;
+   bars?: number;
+   compact?: boolean;
+ }
+ 
+-const WEIGHTS = [
+-  0.42, 0.65, 0.85, 1, 0.9, 0.72, 0.96, 0.68, 0.82, 0.55, 0.76, 0.48,
+-];
++const WEIGHTS = [0.42, 0.65, 0.85, 1, 0.9, 0.72, 0.96, 0.68, 0.82, 0.55, 0.76, 0.48];
+ 
+-export function MicrophoneVisualizer({
+-  level,
+-  active = true,
+-  bars = 12,
+-  compact = false,
+-}: MicrophoneVisualizerProps) {
++export function MicrophoneVisualizer({ level = 0, levelRef, active = true, bars = 12, compact = false }: MicrophoneVisualizerProps) {
+   const heightClass = compact ? 'h-6' : 'h-12';
+-  const clamped = Math.max(0, Math.min(1, level));
++  const els = useRef<(HTMLSpanElement | null)[]>([]);
++  const lastRef = useRef(0);
++  const latest = useRef({ level, active });
++  latest.current = { level, active };
++
++  useEffect(() => {
++    let raf = 0;
++    const paint = (t: number) => {
++      raf = requestAnimationFrame(paint);
++      if (t - lastRef.current < 50) return; // ≤ 20 Hz
++      lastRef.current = t;
++      const { active: on, level: lv } = latest.current;
++      const raw = levelRef ? levelRef.current : lv;
++      const clamped = Math.max(0, Math.min(1, raw));
++      for (let i = 0; i < els.current.length; i++) {
++        const el = els.current[i];
++        if (!el) continue;
++        const w = WEIGHTS[i % WEIGHTS.length];
++        const pct = on ? Math.max(12, Math.min(100, Math.round(clamped * w * 115))) : 12;
++        el.style.transform = `scaleY(${pct / 100})`;
++        el.style.opacity = on && clamped > 0.08 ? '1' : '0.45';
++      }
++    };
++    raf = requestAnimationFrame(paint);
++    return () => cancelAnimationFrame(raf);
++  }, [levelRef]);
+ 
+   return (
+-    <div
+-      className={`flex items-center justify-center gap-1 ${heightClass}`}
+-      aria-label="Microphone activity"
+-    >
+-      {Array.from({ length: bars }).map((_, idx) => {
+-        const weight = WEIGHTS[idx % WEIGHTS.length];
+-        const pct = active
+-          ? Math.max(12, Math.min(100, Math.round(clamped * weight * 115)))
+-          : 12;
+-        return (
+-          <span
+-            key={idx}
+-            className="w-1 rounded-full transition-[height] duration-75 ease-out"
+-            style={{
+-              height: `${pct}%`,
+-              backgroundColor:
+-                active && clamped > 0.08 ? '#BB2649' : 'rgba(245, 240, 232, 0.22)',
+-            }}
+-          />
+-        );
+-      })}
++    <div className={`flex items-center justify-center gap-1 ${heightClass}`} aria-label="Microphone activity" role="img">
++      {Array.from({ length: bars }).map((_, idx) => (
++        <span
++          key={idx}
++          ref={(el) => { els.current[idx] = el; }}
++          className="mic-bar h-full w-1 origin-center rounded-full bg-[#BB2649]"
++        />
++      ))}
+     </div>
+   );
+ }
+diff --git a/client/src/game/scenes/NightclubScene.tsx b/client/src/game/scenes/NightclubScene.tsx
+index 831bea2..0c6ab89 100644
+--- a/client/src/game/scenes/NightclubScene.tsx
++++ b/client/src/game/scenes/NightclubScene.tsx
+@@ -1,9 +1,13 @@
+-import { useEffect, useMemo, useRef } from 'react';
++import { memo, useEffect, useMemo, useRef, useState } from 'react';
+ import { Canvas, useFrame, useThree } from '@react-three/fiber';
+ import * as THREE from 'three';
+ import { tavernAudio } from '../../audio/tavernAudio';
+ import { safeRequestPointerLock } from '../../lib/webgl';
+ 
++const _TMP_ADMIT = new THREE.Vector3(0, 1.68, -5.2);
++const _TMP_REJECT = new THREE.Vector3(0, 1.65, 5.8);
++const _TMP_FOCUS = new THREE.Vector3(0, 1.68, 0.35);
++
+ export interface NightclubSceneProps {
+   canWalk: boolean;
+   isInterrogating: boolean;
+@@ -412,7 +416,7 @@ function FirstPersonController({
+ 
+     // Admission cinematic camera drift
+     if (admissionMode === 'admitted') {
+-      camera.position.lerp(new THREE.Vector3(0, 1.68, -5.2), delta * 0.65);
++      camera.position.lerp(_TMP_ADMIT, delta * 0.65);
+       yaw.current = THREE.MathUtils.lerp(yaw.current, 0, delta * 2.5);
+       pitch.current = THREE.MathUtils.lerp(pitch.current, 0.04, delta * 2.5);
+       camera.rotation.set(pitch.current, yaw.current, 0);
+@@ -420,7 +424,7 @@ function FirstPersonController({
+     }
+ 
+     if (admissionMode === 'rejected') {
+-      camera.position.lerp(new THREE.Vector3(0, 1.65, 5.8), delta * 1.4);
++      camera.position.lerp(_TMP_REJECT, delta * 1.4);
+       yaw.current = THREE.MathUtils.lerp(yaw.current, 0, delta * 3);
+       pitch.current = THREE.MathUtils.lerp(pitch.current, 0.06, delta * 3);
+       camera.rotation.set(pitch.current, yaw.current, 0);
+@@ -429,7 +433,7 @@ function FirstPersonController({
+ 
+     // Focus smoothly onto Victor during interrogation
+     if (isInterrogating) {
+-      camera.position.lerp(new THREE.Vector3(0, 1.68, 0.35), delta * 2.4);
++      camera.position.lerp(_TMP_FOCUS, delta * 2.4);
+       const breathe = Math.sin(state.clock.elapsedTime * 1.1) * 0.012;
+       camera.rotation.set(0.08 + breathe, 0, 0);
+       yaw.current = 0;
+@@ -617,7 +621,14 @@ function SceneContent(props: NightclubSceneProps) {
+   );
+ }
+ 
+-export function NightclubScene(props: NightclubSceneProps) {
++function NightclubSceneImpl(props: NightclubSceneProps) {
++  // Pause rendering entirely while the tab is hidden (saves GPU/battery).
++  const [hidden, setHidden] = useState(() => typeof document !== 'undefined' && document.hidden);
++  useEffect(() => {
++    const onVis = () => setHidden(document.hidden);
++    document.addEventListener('visibilitychange', onVis);
++    return () => document.removeEventListener('visibilitychange', onVis);
++  }, []);
+   return (
+     <div
+       className="fixed inset-0 z-0"
+@@ -629,9 +640,10 @@ export function NightclubScene(props: NightclubSceneProps) {
+     >
+       <Canvas
+         shadows
++        frameloop={hidden ? 'never' : 'always'}
+         dpr={[1, 1.5]}
+         camera={{ fov: 56, near: 0.1, far: 60, position: [0, 1.68, 4.9] }}
+-        gl={{ antialias: true, powerPreference: 'default', failIfMajorPerformanceCaveat: false }}
++        gl={{ antialias: typeof window !== 'undefined' && window.devicePixelRatio < 1.5, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false }}
+         onCreated={({ gl }) => {
+           const el = gl.domElement;
+           const onLost = (e: Event) => {
+@@ -650,3 +662,7 @@ export function NightclubScene(props: NightclubSceneProps) {
+     </div>
+   );
+ }
++
++// Memoised: parent (App) re-renders for voice/timer state must not re-render the 3D tree.
++export const NightclubScene = memo(NightclubSceneImpl);
++export default NightclubScene;
+diff --git a/client/src/hooks/useConversationalVoice.ts b/client/src/hooks/useConversationalVoice.ts
+index 633ba69..2ddcb66 100644
+--- a/client/src/hooks/useConversationalVoice.ts
++++ b/client/src/hooks/useConversationalVoice.ts
+@@ -46,7 +46,9 @@ const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
+ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+   const [state, setState] = useState<ConvState>('idle');
+   const [caption, setCaption] = useState('');
+-  const [level, setLevel] = useState(0);
++  // Mic level lives in a ref (written at ~10 Hz from the VAD timer) — NO React state, so the
++  // whole tree no longer re-renders ten times a second while recording.
++  const levelRef = useRef(0);
+   const [isRecording, setIsRecording] = useState(false);
+   const [recordingKind, setRecordingKind] = useState<'topic' | 'larp' | null>(null);
+   const [tapFallback, setTapFallback] = useState(false);
+@@ -251,7 +253,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+         const buf = new Uint8Array(analyser.fftSize);
+         analyser.getByteTimeDomainData(buf);
+         const rms = rmsOfBytes(buf);
+-        setLevel(Math.min(1, rms * 3));
++        levelRef.current = Math.min(1, rms * 3);
+         if (vad) {
+           const snap = vad.push(rms, performance.now());
+           if (snap.phase === 'no_speech') { reason = 'no_speech'; handle.stop(); }
+@@ -271,11 +273,14 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+       manualStopRef.current = null;
+       setIsRecording(false);
+       setRecordingKind(null);
+-      setLevel(0);
++      levelRef.current = 0;
+       setElapsedSeconds(0);
+     }
+   }, [setupAnalyser, stopSpeaking]);
+ 
++  /** Player skips/interrupts the bouncer: stop audio so the turn moves on. */
++  const skipSpeech = useCallback(() => { stopSpeaking(); bouncerAudioRef.current?.dispatchEvent(new Event('ended')); }, [stopSpeaking]);
++
+   const manualStop = useCallback(() => { manualStopRef.current?.(); }, []);
+   const tapToTalk = useCallback(() => {
+     const r = tapResolveRef.current;
+@@ -342,16 +347,16 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+       if (!alive()) return;
+       if (rec.reason === 'no_speech') {
+         noSpeechCount += 1;
+-        const nudge = scenario?.script?.ask_topic || scenario?.script?.intro || 'What’s your topic?';
++        const nudge = greetingText; // the session's own generated opener (cached audio), never the legacy script
+         if (noSpeechCount > 2) {
+           setTapFallback(true);
+-          setCaption('I didn’t catch that — tap to talk when you’re ready.');
++          setCaption('Mic’s being shy — tap to talk when you’re ready.');
+           await new Promise<void>((resolve) => { tapResolveRef.current = resolve; });
+           if (!alive()) return;
+           manualTopic = true;
+           continue;
+         }
+-        await speakLine(nudge, null);
++        await speakLine(nudge, 'greeting');
+         continue;
+       }
+       if (!rec.blob?.size) {
+@@ -366,7 +371,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+       if (!res) {
+         // 422 no_speech etc. already surfaced by useGameSession; re-ask once.
+         dispatch('NO_SPEECH');
+-        await speakLine(scenario?.script?.ask_topic || 'Say your topic again?', null);
++        await speakLine(greetingText, 'greeting');
+         if (!alive()) return;
+         dispatch('SPEECH_DONE');
+         continue;
+@@ -408,16 +413,16 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+     if (!submitted) { setConv('error'); return; }
+     dispatch('SUBMITTED'); // -> judging
+ 
+-    // ---- judging filler (browser voice, fire-and-forget) ----
++    // ---- judging filler: ONE spoken in-persona line (script.thinking); narration lines
++    // (script.judging_lines are stage directions like "she snaps her fingers") are captions only.
+     const lines = fillerLines(scenario);
+     let idx = 0;
+     const fillerDeadline = Date.now() + 120_000;
++    const thinking = scenario?.script?.thinking;
++    if (thinking && !verdictRef.current) { setCaption(thinking); void browserSpeak(thinking, 3500); }
++    await sleep(2600);
+     while (alive() && !verdictRef.current && Date.now() < fillerDeadline) {
+-      if (lines.length) {
+-        const line = pickFiller(lines, idx++);
+-        setCaption(line);
+-        void browserSpeak(line, 2500);
+-      }
++      if (lines.length) setCaption(pickFiller(lines, idx++));
+       await sleep(2600);
+     }
+     // verdict speech handled by effect below when verdict prop arrives
+@@ -446,7 +451,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+     step('larpEndToVerdictTextMs', 'larpClipEnd');
+     if (flowRef.current.state === 'judging' || flowRef.current.state === 'submitting') dispatch('RESULT_READY');
+     else setConv('verdict');
+-    const spoken = `${v.access === 'granted' ? 'Access granted.' : 'Access denied.'} ${v.review_line || ''}`.trim();
++    const spoken = (v.review_line || '').trim() || (v.access === 'granted' ? 'You’re in.' : 'Not tonight.');
+     void (async () => {
+       await speakLine(spoken, 'verdict');
+       if (flowRef.current.state === 'verdict') dispatch('SPEECH_DONE');
+@@ -457,7 +462,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+     state,
+     label: CONV_STATE_LABELS[state],
+     caption,
+-    level,
++    levelRef,
+     isRecording,
+     recordingKind,
+     tapFallback,
+@@ -466,6 +471,7 @@ export function useConversationalVoice(opts: UseConversationalVoiceOptions) {
+     elapsedSeconds,
+     latency,
+     manualStop,
++    skipSpeech,
+     tapToTalk,
+     start: () => { void run(); },
+     stopAll,
+diff --git a/client/src/pages/Briefing.tsx b/client/src/pages/Briefing.tsx
+index 81d47a2..77e727e 100644
+--- a/client/src/pages/Briefing.tsx
++++ b/client/src/pages/Briefing.tsx
+@@ -6,6 +6,7 @@ import { tavernAudio } from '../audio/tavernAudio';
+ 
+ interface BriefingProps {
+   scenario: Scenario;
++  greeting?: string | null;
+   busy: boolean;
+   error: string | null;
+   onContinue: () => void;
+@@ -14,6 +15,7 @@ interface BriefingProps {
+ 
+ export function Briefing({
+   scenario,
++  greeting,
+   busy,
+   error,
+   onContinue,
+@@ -90,8 +92,8 @@ export function Briefing({
+ 
+         <div className="brief-stagger">
+           <DialogueBox
+-            speaker="VICTOR — THE BOUNCER"
+-            line={scenario.script.intro}
++            speaker="THE BOUNCER"
++            line={greeting || scenario.script.intro}
+             sublabel="At the Velvet Rope"
+           />
+         </div>
+@@ -125,7 +127,7 @@ export function Briefing({
+             disabled={busy}
+             className="px-8 py-3.5 bg-[#BB2649] text-[#F5F0E8] font-mono text-xs tracking-[0.24em] uppercase hover:bg-[#d12d53] disabled:opacity-55 transition-colors border border-[#BB2649]"
+           >
+-            {busy ? 'Checking the List…' : 'Prepare Microphone'}
++            {busy ? 'Checking the list…' : 'Mic check, then the door'}
+           </button>
+         </div>
+       </div>
+diff --git a/client/src/pages/Encounter.tsx b/client/src/pages/Encounter.tsx
+index cedd213..3c2292e 100644
+--- a/client/src/pages/Encounter.tsx
++++ b/client/src/pages/Encounter.tsx
+@@ -20,6 +20,9 @@ interface EncounterProps {
+   bouncerLine: string | null;
+   isNearBouncer: boolean;
+   micLevel: number;
++  micLevelRef?: { current: number };
++  onSkipSpeech?: () => void;
++  bouncerLabel?: string;
+   recorder: RecordingState;
+   busy: boolean;
+   error: string | null;
+@@ -63,6 +66,9 @@ export function Encounter({
+   bouncerLine,
+   isNearBouncer,
+   micLevel,
++  micLevelRef,
++  onSkipSpeech,
++  bouncerLabel = 'THE BOUNCER',
+   recorder,
+   busy,
+   error,
+@@ -116,6 +122,11 @@ export function Encounter({
+               {convLabel}
+             </p>
+           )}
++          {onSkipSpeech && /talking|reacting/.test(convLabel || '') && phase !== 'encounter_approach' && (
++            <button type="button" onClick={onSkipSpeech} className="pointer-events-auto min-h-[44px] min-w-[44px] px-3 font-mono text-[10px] tracking-[0.2em] uppercase text-[#F5F0E8]/80 underline underline-offset-4 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#E7C882]">
++              Skip ahead
++            </button>
++          )}
+         </div>
+ 
+         <button
+@@ -149,11 +160,11 @@ export function Encounter({
+                 }}
+                 className="pointer-events-auto px-7 py-3 bg-[#BB2649] text-[#F5F0E8] font-mono text-xs tracking-[0.24em] uppercase border border-[#BB2649] hover:bg-[#d12d53] transition-colors shadow-[0_0_24px_rgba(187,38,73,0.4)]"
+               >
+-                [E] Speak to Victor
++                [E] Talk to the bouncer
+               </button>
+             ) : (
+               <p className="font-mono text-[11px] tracking-[0.24em] uppercase text-[#F5F0E8]/75 bg-[#0A090B]/65 px-4 py-2 border border-[#F5F0E8]/12">
+-                Walk up to the velvet rope
++                Stroll up to the velvet rope
+               </p>
+             )}
+ 
+@@ -168,14 +179,14 @@ export function Encounter({
+       {phase === 'encounter_topic' && (
+         <div className="pointer-events-auto flex flex-col items-center gap-4 pb-2">
+           <DialogueBox
+-            speaker="VICTOR"
++            speaker={bouncerLabel}
+             line={
+               busy && !handsFree
+                 ? scenario.script.thinking
+                 : displayLine || scenario.script.intro
+             }
+             thinking={busy && !handsFree}
+-            sublabel="Clip 1 of 2 · Your Topic"
++            sublabel="Round 1 of 2 · Your topic"
+           />
+ 
+           <div className="w-full max-w-2xl bg-[#0A090B]/90 backdrop-blur-md border border-[#F5F0E8]/12 px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+@@ -186,12 +197,13 @@ export function Encounter({
+                   busy
+                     ? 'Listening…'
+                     : recorder.isRecording
+-                      ? 'State Your Topic'
+-                      : 'Ready for Clip 1'
++                      ? 'Go on, say your topic'
++                      : 'Mic’s warm'
+                 }
+               />
+               <MicrophoneVisualizer
+                 level={micLevel}
++                levelRef={micLevelRef}
+                 active={recorder.isRecording}
+                 compact
+                 bars={8}
+@@ -217,7 +229,7 @@ export function Encounter({
+                 </button>
+               ) : handsFree && !recorder.isRecording ? (
+                 <span className="font-mono text-[10px] tracking-[0.2em] uppercase text-[#858087]" aria-live="polite">
+-                  {busy ? 'Listening…' : 'Hands-free — just speak'}
++                  {busy ? 'Listening…' : 'No buttons — just talk'}
+                 </span>
+               ) : !recorder.isRecording ? (
+                 <button
+@@ -263,10 +275,10 @@ export function Encounter({
+       {phase === 'encounter_larp' && (
+         <div className="pointer-events-auto flex flex-col items-center gap-4 pb-2">
+           <DialogueBox
+-            speaker="VICTOR"
++            speaker={bouncerLabel}
+             line={displayLine || `Alright, start LARPing about ${topic || 'that'}. Convince me.`}
+             thinking={busy && !handsFree}
+-            sublabel="Clip 2 of 2 · Your Story"
++            sublabel="Round 2 of 2 · Your pitch"
+           />
+ 
+           <div className="w-full max-w-2xl bg-[#0A090B]/92 backdrop-blur-md border border-[#F5F0E8]/14 px-6 py-5 space-y-4">
+@@ -275,10 +287,10 @@ export function Encounter({
+                 isRecording={recorder.isRecording}
+                 label={
+                   busy
+-                    ? 'Submitting Story…'
++                    ? 'Sending your pitch…'
+                     : recorder.isRecording
+-                      ? 'Convince the Bouncer'
+-                      : 'Ready to Bluff'
++                      ? 'Sell it. Convince them'
++                      : 'Ready to bluff'
+                 }
+               />
+ 
+@@ -293,6 +305,7 @@ export function Encounter({
+             <div className="py-2 bg-[#141016]/70 border border-[#F5F0E8]/8 flex items-center justify-center">
+               <MicrophoneVisualizer
+                 level={micLevel}
++                levelRef={micLevelRef}
+                 active={recorder.isRecording}
+                 bars={16}
+               />
+@@ -324,7 +337,7 @@ export function Encounter({
+                 </button>
+               ) : handsFree && !recorder.isRecording ? (
+                 <span className="font-mono text-[10px] tracking-[0.2em] uppercase text-[#858087]" aria-live="polite">
+-                  {busy ? 'Listening…' : 'Hands-free — pitch when ready'}
++                  {busy ? 'Listening…' : 'No buttons — pitch when you’re ready'}
+                 </span>
+               ) : !recorder.isRecording ? (
+                 <button
+diff --git a/client/src/pages/Judgment.tsx b/client/src/pages/Judgment.tsx
+index 70cfba7..17510a7 100644
+--- a/client/src/pages/Judgment.tsx
++++ b/client/src/pages/Judgment.tsx
+@@ -65,7 +65,7 @@ export function Judgment({
+             </div>
+ 
+             <DialogueBox
+-              speaker="VICTOR"
++              speaker="THE BOUNCER"
+               line={currentLine}
+               thinking
+               sublabel="Judgment"
+diff --git a/client/src/pages/Preparation.tsx b/client/src/pages/Preparation.tsx
+index 69923d1..3cc7417 100644
+--- a/client/src/pages/Preparation.tsx
++++ b/client/src/pages/Preparation.tsx
+@@ -118,7 +118,7 @@ export function Preparation({
+           <ol className="space-y-2 font-sans text-xs text-[#F5F0E8]/80 leading-relaxed">
+             <li className="flex gap-3">
+               <span className="font-mono text-[#BB2649]">01</span>
+-              <span>Walk up to Victor at the velvet rope and press E to talk.</span>
++              <span>Stroll up to the velvet rope and press E to talk to the bouncer.</span>
+             </li>
+             <li className="flex gap-3">
+               <span className="font-mono text-[#BB2649]">02</span>
+diff --git a/client/src/pages/Verdict.tsx b/client/src/pages/Verdict.tsx
+index 6782498..fefd8d1 100644
+--- a/client/src/pages/Verdict.tsx
++++ b/client/src/pages/Verdict.tsx
+@@ -70,7 +70,7 @@ export function Verdict({ verdict, topic, onPlayAgain, onLeave }: VerdictProps)
+ 
+         <div className="verdict-stagger">
+           <DialogueBox
+-            speaker="VICTOR"
++            speaker="THE BOUNCER"
+             line={verdict.review_line}
+             accent={granted ? 'gold' : 'crimson'}
+             sublabel={granted ? 'Rope Open' : 'Door Closed'}
+diff --git a/client/src/styles/index.css b/client/src/styles/index.css
+index f68e07a..28dcd2b 100644
+--- a/client/src/styles/index.css
++++ b/client/src/styles/index.css
+@@ -77,3 +77,6 @@ body,
+ .boot-title { font-size: 28px; margin: 0; }
+ .boot-status { font-size: 13px; color: #858087; font-family: monospace; margin: 0; }
+ .boot-noscript { color: #F5F0E8; }
++
++/* Mic bars: transform/opacity only (compositor-friendly), no layout per frame. */
++.mic-bar { transform: scaleY(0.12); opacity: 0.45; will-change: transform; transition: transform 80ms ease-out, opacity 120ms linear; }
+diff --git a/client/src/voice/conversation.ts b/client/src/voice/conversation.ts
+index ab80bf3..6571685 100644
+--- a/client/src/voice/conversation.ts
++++ b/client/src/voice/conversation.ts
+@@ -7,18 +7,18 @@ export type ConvState =
+   | 'bouncer_reply' | 'listen_larp' | 'submitting' | 'judging' | 'verdict' | 'done' | 'error';
+ 
+ export const CONV_STATE_LABELS: Record<ConvState, string> = {
+-  idle: 'Ready when you are',
+-  starting: 'Starting…',
+-  greeting: 'Bouncer talking…',
+-  listen_topic: 'Your turn — say your topic',
+-  topic_upload: 'Sending your topic…',
+-  bouncer_reply: 'Bouncer talking…',
+-  listen_larp: 'Pitch time — convince me',
+-  submitting: 'Sending your pitch…',
+-  judging: 'Thinking…',
+-  verdict: 'Verdict',
+-  done: 'Done',
+-  error: 'Something needs another try',
++  idle: 'Waiting at the rope',
++  starting: 'Waking the bouncer…',
++  greeting: 'The bouncer’s talking',
++  listen_topic: 'Your turn — what’s your topic?',
++  topic_upload: 'Passing your topic along…',
++  bouncer_reply: 'The bouncer’s reacting',
++  listen_larp: 'Pitch time — convince them',
++  submitting: 'Handing over your pitch…',
++  judging: 'The bouncer’s thinking it over',
++  verdict: 'The verdict',
++  done: 'All done',
++  error: 'Hiccup — give it another go',
+ };
+ 
+ export type ConvEvent =
+-- 
+2.43.0
+

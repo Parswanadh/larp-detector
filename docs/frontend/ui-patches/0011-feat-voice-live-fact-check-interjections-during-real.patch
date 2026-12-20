@@ -1,0 +1,705 @@
+From d66eb4b3a414ced5eb3268a1fa704e95727ceba5 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:06:01 +0530
+Subject: [PATCH 11/20] feat(voice): live fact-check interjections during
+ realtime pitch
+
+Pure liveFactCheck state machine (throttle 3.5s, hold 6s, cooldown 10s,
+pause>=0.8s, barge-in cancel) + pitch-quiet server_vad session.update with
+input transcription. Advisory only; final score still from batch judge.
+---
+ client/src/hooks/useRealtimeVoice.ts   |  65 +++++-
+ client/src/hooks/useUnifiedVoice.ts    |   2 +
+ client/src/voice/liveFactCheck.test.ts | 136 ++++++++++++
+ client/src/voice/liveFactCheck.ts      | 288 +++++++++++++++++++++++++
+ client/src/voice/realtime.test.ts      |   5 +-
+ client/src/voice/realtime.ts           |  52 ++++-
+ 6 files changed, 538 insertions(+), 10 deletions(-)
+ create mode 100644 client/src/voice/liveFactCheck.test.ts
+ create mode 100644 client/src/voice/liveFactCheck.ts
+
+diff --git a/client/src/hooks/useRealtimeVoice.ts b/client/src/hooks/useRealtimeVoice.ts
+index e4d006e..d3eef46 100644
+--- a/client/src/hooks/useRealtimeVoice.ts
++++ b/client/src/hooks/useRealtimeVoice.ts
+@@ -9,10 +9,15 @@ import {
+   type ConvState,
+ } from '../voice/conversation';
+ import {
+-  RT_STATE_LABELS, buildFunctionCallOutput, buildResponseCreate, buildSessionUpdate,
++  RT_STATE_LABELS, buildFunctionCallOutput, buildPitchQuietUpdate, buildResponseCreate, buildSessionUpdate,
+   buildVerdictCueEvents, initialRtState, markNow, parseVoiceMode, reduceRealtimeEvent, stepFrom,
+   validateMintResponse, type LatencyMarks, type MintedSession, type RtPhase, type RtState,
+ } from '../voice/realtime';
++import { API_BASE_URL } from '../api/client';
++import {
++  createLiveFactCheck, parseLiveCheckEnabled, postFactCheckHttp,
++  type LiveCounters, type LiveFactCheckController,
++} from '../voice/liveFactCheck';
+ 
+ export interface RealtimeLatency extends LatencyMarks {
+   ttsMs: Record<string, number>;
+@@ -62,6 +67,8 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
+   const [errorText, setErrorText] = useState<string | null>(null);
+   const [elapsedSeconds, setElapsedSeconds] = useState(0);
++  const [liveReacting, setLiveReacting] = useState(false);
++  const [liveCounters, setLiveCounters] = useState<LiveCounters>({ sent: 0, fired: 0, dropped: 0, lastLatencyMs: null, lastKind: null });
+   const [connected, setConnected] = useState(false);
+   const [latency, setLatency] = useState<RealtimeLatency>({ marks: {}, steps: {}, ttsMs: {}, serverTiming: {} });
+ 
+@@ -108,8 +115,8 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+ 
+   // Debug/QA visibility (no secrets): latest captions + phase for ?debug=1 tooling.
+   useEffect(() => {
+-    (window as unknown as { __realtime?: unknown }).__realtime = { caption, playerCaption, phase: rtPhase, connected };
+-  }, [caption, playerCaption, rtPhase, connected]);
++    (window as unknown as { __realtime?: unknown }).__realtime = { caption, playerCaption, phase: rtPhase, connected, liveReacting, liveCounters };
++  }, [caption, playerCaption, rtPhase, connected, liveReacting, liveCounters]);
+ 
+   const mark = useCallback((name: string) => setLatency((p) => ({ ...markNow(p, name), ttsMs: p.ttsMs, serverTiming: p.serverTiming })), []);
+   const step = useCallback((name: string, fromMark: string) => setLatency((p) => ({ ...stepFrom(p, name, fromMark), ttsMs: p.ttsMs, serverTiming: p.serverTiming })), []);
+@@ -155,6 +162,29 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     return false;
+   }, []);
+ 
++  // Live fact-check (realtime mode only; ?livecheck=0 disables). Advisory only:
++  // never touches the recorded clip or the server-side final score.
++  const liveRef = useRef<LiveFactCheckController | null>(null);
++  const cueFiredAtRef = useRef<number | null>(null);
++  if (!liveRef.current) {
++    liveRef.current = createLiveFactCheck({
++      enabled: typeof window !== 'undefined' ? parseLiveCheckEnabled(window.location.search) : true,
++      postFactCheck: (text, seq, signal) => {
++        const sid = optsRef.current.sessionId;
++        return sid ? postFactCheckHttp(API_BASE_URL, sid, text, seq, signal) : Promise.resolve(null);
++      },
++      sendEvent: (o) => send(o),
++      onInterjectFired: (info) => {
++        cueFiredAtRef.current = info.firedAtMs;
++        setLatency((p) => ({ ...p, steps: { ...p.steps, transcript_to_cue_ms: info.transcriptToCueMs } }));
++        mark('liveCueFired');
++      },
++      onCounters: (c) => setLiveCounters(c),
++      onReactingChange: (v) => setLiveReacting(v),
++    });
++  }
++  useEffect(() => () => { liveRef.current?.dispose(); }, []);
++
+   const setPhase = useCallback((p: RtPhase) => {
+     rtStateRef.current = { ...rtStateRef.current, phase: p };
+     setRtPhase(p);
+@@ -213,6 +243,7 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     pitchStartedRef.current = false;
+     pitchSubmittedRef.current = false;
+     cueSentRef.current = false;
++    liveRef.current?.setPitchActive(false);
+     try { recorderRef.current?.cancel(); } catch { /* ignore */ }
+     recorderRef.current = null; manualStopRef.current = null;
+     closeTransport();
+@@ -273,9 +304,12 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+     if (pitchStartedRef.current) return;
+     pitchStartedRef.current = true;
+     const o = optsRef.current;
+-    // Quiet the model BEFORE recording (contract §4): no VAD-triggered replies
+-    // to the pitch audio. An explicit response.create below still lets it invite.
+-    send(buildSessionUpdate(mintedRef.current?.turnDetection, false));
++    // Quiet the model BEFORE recording (contract §4): server_vad + live input
++    // transcription, create_response:false so the model never auto-replies to
++    // the pitch; explicit response.create below still lets it invite. Live
++    // fact-check interjections (if a cue arrives) use their own response.create.
++    send(buildPitchQuietUpdate());
++    liveRef.current?.setPitchActive(true);
+     send(buildFunctionCallOutput(callId, { ok: true }));
+     send(buildResponseCreate());
+     setPhase('pitch_recording');
+@@ -337,6 +371,7 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+       setPhase('error');
+       return;
+     }
++    liveRef.current?.setPitchActive(false);
+     mark('larpClipEnd');
+     setPhase('judging');
+     const submitted = await o.onLarpClip(blob, { onMeta: (m) => recordTimingRef.current('submit', m) });
+@@ -361,10 +396,24 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+         if (cueSentRef.current && !verdictAudioRef.current) { verdictAudioRef.current = true; step('larpEndToVerdictAudioMs', 'larpClipEnd'); }
+         if (rtPhase === 'connecting' || rtPhase === 'greeting') setPhase('greeting');
+       } else if (a.type === 'bouncer_audio_started') {
++        if (cueFiredAtRef.current !== null) {
++          const ms = Math.max(0, Math.round(Date.now() - cueFiredAtRef.current));
++          cueFiredAtRef.current = null;
++          setLatency((p) => ({ ...p, steps: { ...p.steps, cue_to_first_audio_ms: ms } }));
++        }
+         if (!firstAudioRef.current) { firstAudioRef.current = true; step('startToFirstBouncerAudioMs', 'startClick'); }
+       } else if (a.type === 'player_transcript') {
+         setPlayerCaption(a.text);
+         if (!playerHeardRef.current && a.text.trim()) { playerHeardRef.current = true; mark('topicSpoken'); }
++        void liveRef.current?.onTranscript(a.text);
++      } else if (a.type === 'player_speech_started') {
++        liveRef.current?.noteSpeechStarted();
++      } else if (a.type === 'player_speech_stopped') {
++        liveRef.current?.noteSpeechStopped();
++      } else if (a.type === 'response_created') {
++        if (!liveRef.current?.isReacting()) liveRef.current?.noteBouncerSpeaking(true);
++      } else if (a.type === 'response_done') {
++        liveRef.current?.noteResponseDone();
+       } else if (a.type === 'set_topic') {
+         void handleSetTopic(a.callId, a.topic, alive);
+       } else if (a.type === 'start_pitch') {
+@@ -549,7 +598,9 @@ export function useRealtimeVoice(opts: UseRealtimeVoiceOptions) {
+ 
+   return {
+     state,
+-    label: RT_STATE_LABELS[rtPhase],
++    label: liveReacting ? 'Bouncer reacts…' : RT_STATE_LABELS[rtPhase],
++    liveReacting,
++    liveCounters,
+     rtPhase,
+     caption,
+     playerCaption,
+diff --git a/client/src/hooks/useUnifiedVoice.ts b/client/src/hooks/useUnifiedVoice.ts
+index bc8402e..b6c6e60 100644
+--- a/client/src/hooks/useUnifiedVoice.ts
++++ b/client/src/hooks/useUnifiedVoice.ts
+@@ -122,6 +122,8 @@ export function useUnifiedVoice(opts: UseUnifiedVoiceOptions) {
+ 
+   return {
+     ...selected,
++    liveReacting: mode === 'pipeline' ? false : realtime.liveReacting,
++    liveCounters: mode === 'pipeline' ? null : realtime.liveCounters,
+     mode: (mode === 'pipeline' ? 'pipeline' : 'realtime') as 'pipeline' | 'realtime',
+     fallbackReason,
+     rtConnected: realtime.connected,
+diff --git a/client/src/voice/liveFactCheck.test.ts b/client/src/voice/liveFactCheck.test.ts
+new file mode 100644
+index 0000000..eb2b4dc
+--- /dev/null
++++ b/client/src/voice/liveFactCheck.test.ts
+@@ -0,0 +1,136 @@
++// Unit tests for the pure live fact-check state machine.
++// Run: node --experimental-strip-types --test src/voice/liveFactCheck.test.ts
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import { test } from 'node:test';
++// @ts-ignore - node builtins typed via src/node-builtins.d.ts when available
++import assert from 'node:assert/strict';
++import {
++  createLiveFactCheck, normalizeFactCheck, parseLiveCheckEnabled, wordCount,
++  LIVE_MIN_PAUSE_MS, type FactCheckResponse,
++} from './liveFactCheck.ts';
++
++function harness(opts: { resp?: FactCheckResponse | null; startAt?: number } = {}) {
++  const sent: unknown[] = [];
++  let t = opts.startAt ?? 1_000_000;
++  const timers: Array<{ fn: () => void; at: number; cancelled: boolean }> = [];
++  const ctrl = createLiveFactCheck({
++    enabled: true,
++    now: () => t,
++    schedule: (fn, ms) => {
++      const rec = { fn, at: t + ms, cancelled: false };
++      timers.push(rec);
++      return () => { rec.cancelled = true; };
++    },
++    postFactCheck: async () => opts.resp ?? null,
++    sendEvent: (o) => { sent.push(o); return true; },
++  });
++  const advance = (ms: number) => {
++    t += ms;
++    for (const rec of timers.filter((r) => !r.cancelled && r.at <= t)) { rec.cancelled = true; rec.fn(); }
++  };
++  return { ctrl, sent, advance, now: () => t, setNow: (v: number) => { t = v; } };
++}
++
++const LONG = 'the Eiffel Tower was finished in eighteen fifty by Gustave Eiffel brother';
++const CUE = '[LIVE-CHECK:challenge] Push back playfully that the tower opened in 1889, one short line only.';
++
++test('gates: ?livecheck=0 disables, word count, normalize junk', () => {
++  assert.equal(parseLiveCheckEnabled('?livecheck=0'), false);
++  assert.equal(parseLiveCheckEnabled('?livecheck=false'), false);
++  assert.equal(parseLiveCheckEnabled('?livecheck=1'), true);
++  assert.equal(parseLiveCheckEnabled(''), true);
++  assert.equal(parseLiveCheckEnabled(null), true);
++  assert.equal(wordCount('one two  three'), 3);
++  assert.equal(wordCount('   '), 0);
++  assert.equal(normalizeFactCheck(null), null);
++  assert.equal(normalizeFactCheck({ interject: false })?.interject, false);
++  const n = normalizeFactCheck({ seq: 3, interject: true, kind: null, cue: CUE, latency_ms: 412 });
++  assert.equal(n?.kind, 'challenge');
++  assert.equal(n?.latency_ms, 412);
++  assert.equal(normalizeFactCheck({ interject: true, cue: '' })?.interject, false);
++});
++
++test('fires immediately at a pause >=0.8s with max_output_tokens 80 and correct cue', async () => {
++  const h = harness({ resp: { seq: 1, interject: true, kind: 'challenge', cue: CUE, latency_ms: 300 } });
++  h.ctrl.setPitchActive(true);
++  h.ctrl.noteSpeechStopped();
++  h.advance(LIVE_MIN_PAUSE_MS + 50);
++  await h.ctrl.onTranscript(LONG);
++  assert.equal(h.sent.length, 1);
++  const ev = h.sent[0] as any;
++  assert.equal(ev.type, 'response.create');
++  assert.equal(ev.response.max_output_tokens, 80);
++  assert.match(ev.response.instructions, /LIVE-CHECK:challenge/);
++  assert.equal(h.ctrl.getCounters().fired, 1);
++  assert.equal(h.ctrl.isReacting(), true);
++  h.ctrl.noteResponseDone();
++  assert.equal(h.ctrl.isReacting(), false);
++});
++
++test('holds while player speaking, fires at next pause, drops after 6s hold', async () => {
++  const h = harness({ resp: { seq: 1, interject: true, kind: 'probe', cue: '[LIVE-CHECK:probe] ask one question', latency_ms: 100 } });
++  h.ctrl.setPitchActive(true);
++  h.ctrl.noteSpeechStarted(); // player talking
++  await h.ctrl.onTranscript(LONG);
++  assert.equal(h.sent.length, 0); // held, not fired over the player
++  h.ctrl.noteSpeechStopped();
++  h.advance(LIVE_MIN_PAUSE_MS + 10); // scheduled retry after 0.8s pause mark
++  assert.equal(h.sent.length, 1);
++  h.ctrl.noteResponseDone();
++
++  const h2 = harness({ resp: { seq: 1, interject: true, kind: 'nod', cue: '[LIVE-CHECK:nod] nice', latency_ms: 50 } });
++  h2.ctrl.setPitchActive(true);
++  h2.ctrl.noteSpeechStarted();
++  await h2.ctrl.onTranscript(LONG);
++  h2.advance(7000); // past 6s hold
++  assert.equal(h2.sent.length, 0);
++  assert.equal(h2.ctrl.getCounters().dropped, 1);
++});
++
++test('barge-in cancels the interjection; cooldown blocks a second fire within 10s', async () => {
++  const h = harness({ resp: { seq: 1, interject: true, kind: 'challenge', cue: CUE, latency_ms: 200 } });
++  h.ctrl.setPitchActive(true);
++  h.ctrl.noteSpeechStopped();
++  h.advance(LIVE_MIN_PAUSE_MS + 10);
++  await h.ctrl.onTranscript(LONG);
++  assert.equal(h.sent.length, 1);
++  h.ctrl.noteSpeechStarted(); // player barges in
++  assert.equal(h.sent.length, 3);
++  assert.deepEqual((h.sent[1] as any).type, 'response.cancel');
++  assert.deepEqual((h.sent[2] as any).type, 'output_audio_buffer.clear');
++  assert.equal(h.ctrl.isReacting(), false);
++  h.ctrl.noteSpeechStopped();
++  h.advance(4000); // past 3.5s request gap, still inside 10s cooldown
++  await h.ctrl.onTranscript(LONG + ' indeed');
++  // held cue expires at +6s but cooldown needs +10s -> dropped, never fired
++  h.advance(7000);
++  assert.equal(h.sent.length, 3);
++  assert.equal(h.ctrl.getCounters().dropped >= 1, true);
++});
++
++test('silent no-ops: short segment, pitch inactive, degraded, fetch null; pitch-off drops held', async () => {
++  const h = harness({ resp: null });
++  h.ctrl.setPitchActive(true);
++  await h.ctrl.onTranscript('too short');
++  assert.equal(h.ctrl.getCounters().sent, 0);
++  await h.ctrl.onTranscript(LONG);
++  assert.equal(h.ctrl.getCounters().sent, 1);
++  assert.equal(h.sent.length, 0);
++
++  const h2 = harness({ resp: { seq: 1, interject: true, kind: 'challenge', cue: CUE, degraded: true } });
++  h2.ctrl.setPitchActive(true);
++  h2.ctrl.noteSpeechStopped();
++  h2.advance(LIVE_MIN_PAUSE_MS + 1);
++  await h2.ctrl.onTranscript(LONG);
++  assert.equal(h2.sent.length, 0);
++
++  const h3 = harness({ resp: { seq: 1, interject: true, kind: 'challenge', cue: CUE } });
++  h3.ctrl.setPitchActive(true);
++  h3.ctrl.noteSpeechStarted();
++  await h3.ctrl.onTranscript(LONG);
++  h3.ctrl.setPitchActive(false);
++  assert.equal(h3.ctrl.getCounters().dropped, 1);
++  h3.ctrl.noteSpeechStopped();
++  h3.advance(LIVE_MIN_PAUSE_MS + 100);
++  assert.equal(h3.sent.length, 0);
++});
+diff --git a/client/src/voice/liveFactCheck.ts b/client/src/voice/liveFactCheck.ts
+new file mode 100644
+index 0000000..c3e18d9
+--- /dev/null
++++ b/client/src/voice/liveFactCheck.ts
+@@ -0,0 +1,288 @@
++// Live fact-check interjections during a realtime pitch (pure state machine + thin I/O).
++// The server decides access; checks here are advisory only and never change the
++// final score (batch judge on the recorded clip decides). This module never
++// surfaces verdicts/checks to the UI — only a short cue instruction for the
++// realtime model, fired at a natural pause. Fail-silent on every error path.
++
++export type LiveKind = 'challenge' | 'probe' | 'nod';
++
++export interface FactCheckResponse {
++  seq: number;
++  checks?: unknown[];
++  interject: boolean;
++  kind: LiveKind | null;
++  cue: string | null;
++  latency_ms?: number;
++  degraded?: boolean;
++}
++
++export interface LiveCounters {
++  sent: number;
++  fired: number;
++  dropped: number;
++  lastLatencyMs: number | null;
++  lastKind: LiveKind | null;
++}
++
++export const LIVE_MIN_WORDS = 8;
++export const LIVE_MIN_REQUEST_GAP_MS = 3500;
++export const LIVE_FETCH_TIMEOUT_MS = 2500;
++export const LIVE_HOLD_MS = 6000;
++export const LIVE_INTERJECT_COOLDOWN_MS = 10000;
++export const LIVE_MIN_PAUSE_MS = 800;
++export const LIVE_MAX_OUTPUT_TOKENS = 80;
++export const LIVE_TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
++
++export function parseLiveCheckEnabled(search: string | null | undefined): boolean {
++  if (!search) return true;
++  const v = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('livecheck');
++  if (v === null) return true;
++  const s = v.trim().toLowerCase();
++  return !(s === '0' || s === 'false' || s === 'off' || s === 'no');
++}
++
++export function wordCount(text: string): number {
++  const t = String(text || '').trim();
++  return t ? t.split(/\s+/).filter(Boolean).length : 0;
++}
++
++const KINDS: LiveKind[] = ['challenge', 'probe', 'nod'];
++
++export function normalizeFactCheck(raw: unknown): FactCheckResponse | null {
++  if (!raw || typeof raw !== 'object') return null;
++  const r = raw as Record<string, unknown>;
++  if (r.interject !== true) return { seq: Number(r.seq ?? 0), interject: false, kind: null, cue: null };
++  const cue = typeof r.cue === 'string' ? r.cue.trim() : '';
++  if (!cue) return { seq: Number(r.seq ?? 0), interject: false, kind: null, cue: null };
++  let kind: LiveKind | null = KINDS.includes(r.kind as LiveKind) ? (r.kind as LiveKind) : null;
++  if (!kind) {
++    const m = cue.match(/^\[LIVE-CHECK:(challenge|probe|nod)\]/i);
++    kind = m ? (m[1].toLowerCase() as LiveKind) : 'challenge';
++  }
++  return {
++    seq: Number(r.seq ?? 0),
++    interject: true,
++    kind,
++    cue,
++    latency_ms: Number.isFinite(Number(r.latency_ms)) ? Number(r.latency_ms) : undefined,
++    degraded: r.degraded === true,
++  };
++}
++
++/** Thin HTTP client for POST /api/sessions/:id/factcheck. Returns null on any failure (fail silent). */
++export async function postFactCheckHttp(
++  baseUrl: string,
++  sessionId: string,
++  text: string,
++  seq: number,
++  signal: AbortSignal,
++  fetchImpl: typeof fetch = fetch,
++): Promise<FactCheckResponse | null> {
++  try {
++    const res = await fetchImpl(`${String(baseUrl).replace(/\/+$/, '')}/api/sessions/${encodeURIComponent(sessionId)}/factcheck`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ text: String(text).slice(0, 600), seq }),
++      signal,
++    });
++    if (!res.ok) return null;
++    const data = await res.json().catch(() => null);
++    return normalizeFactCheck(data);
++  } catch {
++    return null;
++  }
++}
++
++export interface LiveFactCheckDeps {
++  enabled: boolean;
++  postFactCheck: (text: string, seq: number, signal: AbortSignal) => Promise<FactCheckResponse | null>;
++  sendEvent: (obj: unknown) => boolean;
++  now?: () => number;
++  schedule?: (fn: () => void, ms: number) => () => void;
++  onInterjectFired?: (info: { kind: LiveKind; cue: string; transcriptAtMs: number; firedAtMs: number; transcriptToCueMs: number }) => void;
++  onCounters?: (c: LiveCounters) => void;
++  onReactingChange?: (reacting: boolean) => void;
++}
++
++interface HeldCue { cue: string; kind: LiveKind; transcriptAtMs: number; expiresAtMs: number }
++
++export function createLiveFactCheck(deps: LiveFactCheckDeps) {
++  const now = deps.now ?? (() => Date.now());
++  const schedule = deps.schedule ?? ((fn: () => void, ms: number) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
++  let pitchActive = false;
++  let playerSpeaking = false;
++  let lastSpeechStoppedAtMs: number | null = null;
++  let bouncerSpeaking = false;
++  let interjecting = false;
++  let inFlight = false;
++  let seq = 0;
++  let lastRequestAtMs = -Infinity;
++  let lastInterjectAtMs = -Infinity;
++  let held: HeldCue | null = null;
++  let cancelTimer: (() => void) | null = null;
++  let abortCtrl: AbortController | null = null;
++  let disposed = false;
++  const counters: LiveCounters = { sent: 0, fired: 0, dropped: 0, lastLatencyMs: null, lastKind: null };
++
++  const emitCounters = () => { try { deps.onCounters?.({ ...counters }); } catch { /* ignore */ } };
++  const setReacting = (v: boolean) => { try { deps.onReactingChange?.(v); } catch { /* ignore */ } };
++  const clearTimer = () => { try { cancelTimer?.(); } catch { /* ignore */ } cancelTimer = null; };
++
++  function scheduleRetryAt(atMs: number) {
++    clearTimer();
++    const delay = Math.max(0, atMs - now());
++    cancelTimer = schedule(() => { cancelTimer = null; tryFireHeld(); }, delay);
++  }
++
++  function dropHeld() {
++    if (!held) return;
++    held = null;
++    clearTimer();
++    counters.dropped += 1;
++    emitCounters();
++  }
++
++  function tryFireHeld() {
++    if (disposed || !held) return;
++    const t = now();
++    if (t >= held.expiresAtMs) { dropHeld(); return; }
++    if (!pitchActive) { dropHeld(); return; }
++    if (playerSpeaking) return; // waiting for next pause; speech_stopped re-enters
++    if (bouncerSpeaking || interjecting) return; // response_done re-enters
++    const cooldownReadyAt = lastInterjectAtMs + LIVE_INTERJECT_COOLDOWN_MS;
++    if (t < cooldownReadyAt) {
++      if (held.expiresAtMs <= cooldownReadyAt) { dropHeld(); return; }
++      scheduleRetryAt(cooldownReadyAt);
++      return;
++    }
++    if (lastSpeechStoppedAtMs !== null && t - lastSpeechStoppedAtMs < LIVE_MIN_PAUSE_MS) {
++      // Mic-bleed mitigation: only interject at pauses >= 0.8 s (echo cancellation
++      // then has a clean gap; also never talks over the player). Retry at the mark.
++      const readyAt = lastSpeechStoppedAtMs + LIVE_MIN_PAUSE_MS;
++      if (held.expiresAtMs <= readyAt) { dropHeld(); return; }
++      scheduleRetryAt(readyAt);
++      return;
++    }
++    const firing = held;
++    held = null;
++    clearTimer();
++    interjecting = true;
++    bouncerSpeaking = true;
++    lastInterjectAtMs = t;
++    counters.fired += 1;
++    counters.lastKind = firing.kind;
++    emitCounters();
++    deps.sendEvent({
++      type: 'response.create',
++      response: { instructions: firing.cue.slice(0, 4000), max_output_tokens: LIVE_MAX_OUTPUT_TOKENS },
++    });
++    setReacting(true);
++    try {
++      deps.onInterjectFired?.({
++        kind: firing.kind, cue: firing.cue, transcriptAtMs: firing.transcriptAtMs,
++        firedAtMs: t, transcriptToCueMs: Math.max(0, Math.round(t - firing.transcriptAtMs)),
++      });
++    } catch { /* ignore */ }
++  }
++
++  async function onTranscript(text: string): Promise<void> {
++    if (disposed || !deps.enabled || !pitchActive) return;
++    const clean = String(text || '').trim().replace(/\s+/g, ' ');
++    if (wordCount(clean) < LIVE_MIN_WORDS) return;
++    if (clean.length < 8) return;
++    if (inFlight) return;
++    const t0 = now();
++    if (t0 - lastRequestAtMs < LIVE_MIN_REQUEST_GAP_MS) return;
++    seq += 1;
++    const mySeq = seq;
++    lastRequestAtMs = t0;
++    counters.sent += 1;
++    emitCounters();
++    inFlight = true;
++    const ctrl = new AbortController();
++    abortCtrl = ctrl;
++    const cancelAbort = schedule(() => { try { ctrl.abort(); } catch { /* ignore */ } }, LIVE_FETCH_TIMEOUT_MS);
++    let resp: FactCheckResponse | null = null;
++    try {
++      resp = await deps.postFactCheck(clean.slice(0, 600), mySeq, ctrl.signal);
++    } catch {
++      resp = null;
++    } finally {
++      try { cancelAbort(); } catch { /* ignore */ }
++      if (abortCtrl === ctrl) abortCtrl = null;
++      inFlight = false;
++    }
++    if (disposed) return;
++    const receivedAt = now();
++    if (Number.isFinite(Number((resp as FactCheckResponse | null)?.latency_ms))) {
++      counters.lastLatencyMs = Math.round(Number((resp as FactCheckResponse).latency_ms));
++    }
++    if (!resp || resp.degraded || !resp.interject || !resp.cue) { emitCounters(); return; }
++    if (!pitchActive) { emitCounters(); return; }
++    if (held) dropHeld(); // newest cue wins over a stale held one
++    held = { cue: resp.cue, kind: resp.kind ?? 'challenge', transcriptAtMs: t0, expiresAtMs: receivedAt + LIVE_HOLD_MS };
++    emitCounters();
++    scheduleRetryAt(held.expiresAtMs);
++    tryFireHeld();
++  }
++
++  function noteSpeechStarted() {
++    if (disposed) return;
++    playerSpeaking = true;
++    if (interjecting) {
++      // Barge-in: cancel our line + clear pending output audio, then go quiet.
++      interjecting = false;
++      bouncerSpeaking = false;
++      deps.sendEvent({ type: 'response.cancel' });
++      deps.sendEvent({ type: 'output_audio_buffer.clear' });
++      setReacting(false);
++    }
++  }
++
++  function noteSpeechStopped() {
++    if (disposed) return;
++    playerSpeaking = false;
++    lastSpeechStoppedAtMs = now();
++    tryFireHeld();
++  }
++
++  function noteBouncerSpeaking(v: boolean) {
++    if (disposed) return;
++    bouncerSpeaking = v;
++    if (v) return;
++    if (interjecting) { interjecting = false; setReacting(false); }
++    tryFireHeld();
++  }
++
++  function noteResponseDone() { noteBouncerSpeaking(false); }
++
++  function setPitchActive(v: boolean) {
++    if (disposed) return;
++    pitchActive = v;
++    if (!v) {
++      dropHeld();
++      if (interjecting) { interjecting = false; setReacting(false); }
++      bouncerSpeaking = false;
++    }
++  }
++
++  function dispose() {
++    disposed = true;
++    try { abortCtrl?.abort(); } catch { /* ignore */ }
++    abortCtrl = null;
++    clearTimer();
++    held = null;
++    setReacting(false);
++  }
++
++  return {
++    onTranscript, noteSpeechStarted, noteSpeechStopped, noteBouncerSpeaking, noteResponseDone,
++    setPitchActive, dispose, tryFireHeld,
++    getCounters: (): LiveCounters => ({ ...counters }),
++    isPitchActive: () => pitchActive,
++    isReacting: () => interjecting,
++    isPlayerSpeaking: () => playerSpeaking,
++  };
++}
++
++export type LiveFactCheckController = ReturnType<typeof createLiveFactCheck>;
+diff --git a/client/src/voice/realtime.test.ts b/client/src/voice/realtime.test.ts
+index d76a64c..b3db16e 100644
+--- a/client/src/voice/realtime.test.ts
++++ b/client/src/voice/realtime.test.ts
+@@ -109,9 +109,10 @@ test('reducer: set_topic + start_pitch tool calls fire once per call_id (dedupe
+   r = reduceRealtimeEvent(r.state, { type: 'response.function_call_arguments.done', call_id: 'c2', name: 'start_pitch', arguments: '{}' });
+   assert.equal(r.state.phase, 'pitch_invite');
+   assert.deepEqual(r.actions, [{ type: 'start_pitch', callId: 'c2' }]);
+-  // unknown events are no-ops
++  // speech lifecycle events surface actions (live fact-check barge-in tracking)
+   r = reduceRealtimeEvent(r.state, { type: 'input_audio_buffer.speech_started' });
+-  assert.equal(r.actions.length, 0);
++  assert.deepEqual(r.actions, [{ type: 'player_speech_started' }]);
++  // unknown events are no-ops
+   r = reduceRealtimeEvent(r.state, null);
+   assert.equal(r.actions.length, 0);
+ });
+diff --git a/client/src/voice/realtime.ts b/client/src/voice/realtime.ts
+index 75eee98..f9def00 100644
+--- a/client/src/voice/realtime.ts
++++ b/client/src/voice/realtime.ts
+@@ -114,6 +114,43 @@ export function buildSessionUpdate(turn: MintedSession['turnDetection'] | null |
+   };
+ }
+ 
++/** Pitch-time session update: server_vad segments + live input transcription,
++ *  model must NOT auto-reply (create_response:false) but DOES interrupt a live
++ *  interjection when the player barges in. Sent at pitch start; the minted
++ *  config already enables transcription server-side (defense in depth). */
++export function buildPitchQuietUpdate(transcriptionModel = 'gpt-4o-mini-transcribe') {
++  return {
++    type: 'session.update',
++    session: {
++      audio: {
++        input: {
++          transcription: { model: transcriptionModel },
++          turn_detection: {
++            type: 'server_vad',
++            threshold: 0.5,
++            prefix_padding_ms: 300,
++            silence_duration_ms: 400,
++            create_response: false,
++            interrupt_response: true,
++          },
++        },
++      },
++    },
++  };
++}
++
++/** One short interjection line in the model's own words (cue is an instruction, never spoken verbatim). */
++export function buildInterjectionResponseCreate(cue: string, maxOutputTokens = 80) {
++  return {
++    type: 'response.create',
++    response: { instructions: String(cue).slice(0, 4000), max_output_tokens: Math.min(80, Math.max(1, Math.floor(maxOutputTokens) || 80)) },
++  };
++}
++
++export function buildBargeInCancelEvents() {
++  return [{ type: 'response.cancel' }, { type: 'output_audio_buffer.clear' }];
++}
++
+ export function buildResponseCreate(instructions?: string | null) {
+   return instructions
+     ? { type: 'response.create', response: { instructions: String(instructions).slice(0, 4000) } }
+@@ -163,6 +200,10 @@ export type RtAction =
+   | { type: 'set_topic'; callId: string; topic: string }
+   | { type: 'start_pitch'; callId: string }
+   | { type: 'session_ready' }
++  | { type: 'player_speech_started' }
++  | { type: 'player_speech_stopped' }
++  | { type: 'response_created' }
++  | { type: 'response_done' }
+   | { type: 'error'; message: string };
+ 
+ export interface RtState {
+@@ -212,7 +253,16 @@ export function reduceRealtimeEvent(state: RtState, ev: any): { state: RtState;
+       if (typeof ev.transcript === 'string' && ev.transcript) s.playerCaption = ev.transcript;
+       break;
+     case 'input_audio_buffer.speech_started':
+-      // barge-in is native (interrupt_response=true); nothing to do client-side.
++      actions.push({ type: 'player_speech_started' });
++      break;
++    case 'input_audio_buffer.speech_stopped':
++      actions.push({ type: 'player_speech_stopped' });
++      break;
++    case 'response.created':
++      actions.push({ type: 'response_created' });
++      break;
++    case 'response.done':
++      actions.push({ type: 'response_done' });
+       break;
+     case 'response.function_call_arguments.done': {
+       const callId = String(ev.call_id ?? ev.item_id ?? '');
+-- 
+2.43.0
+

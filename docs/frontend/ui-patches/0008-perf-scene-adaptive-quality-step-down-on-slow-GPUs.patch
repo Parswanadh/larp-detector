@@ -1,0 +1,54 @@
+From dd2dffa55c2c04da091e619cb876c75a3ac07d70 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 18:01:12 +0530
+Subject: [PATCH 08/20] perf(scene): adaptive quality step-down on slow GPUs
+
+---
+ client/src/game/scenes/NightclubScene.tsx | 24 +++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/client/src/game/scenes/NightclubScene.tsx b/client/src/game/scenes/NightclubScene.tsx
+index f2bc2c0..d4bb622 100644
+--- a/client/src/game/scenes/NightclubScene.tsx
++++ b/client/src/game/scenes/NightclubScene.tsx
+@@ -621,6 +621,29 @@ function SceneContent(props: NightclubSceneProps) {
+   );
+ }
+ 
++
++/** Adaptive quality: if the GPU can't keep up (software GL / integrated / throttled browsers)
++ *  step down pixel ratio and shadows once, so the UI stays responsive. No effect on fast GPUs. */
++function AdaptiveQuality() {
++  const gl = useThree((st) => st.gl);
++  const scene = useThree((st) => st.scene);
++  const acc = useRef({ n: 0, sum: 0, level: 0 });
++  useFrame((_, delta) => {
++    const a = acc.current;
++    if (a.level >= 2) return;
++    a.n += 1; a.sum += delta;
++    if (a.n < 45) return;
++    const avg = a.sum / a.n;
++    a.n = 0; a.sum = 0;
++    if (avg > 0.045) { // < ~22 fps
++      a.level += 1;
++      if (a.level === 1) { gl.setPixelRatio(Math.min(1, gl.getPixelRatio())); gl.shadowMap.enabled = false; scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => { x.needsUpdate = true; }); }); }
++      else { gl.setPixelRatio(0.7); }
++    }
++  });
++  return null;
++}
++
+ function NightclubSceneImpl(props: NightclubSceneProps) {
+   // Pause rendering entirely while the tab is hidden (saves GPU/battery).
+   const [hidden, setHidden] = useState(() => typeof document !== 'undefined' && document.hidden);
+@@ -657,6 +680,7 @@ function NightclubSceneImpl(props: NightclubSceneProps) {
+         }}
+         onPointerMissed={() => { /* ignore */ }}
+       >
++        <AdaptiveQuality />
+         <SceneContent {...props} />
+       </Canvas>
+     </div>
+-- 
+2.43.0
+

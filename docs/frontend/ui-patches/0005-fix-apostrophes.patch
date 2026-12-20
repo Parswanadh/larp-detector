@@ -1,0 +1,34 @@
+From dbd3d8fa2076b98a2cc68a8ec4e11f7b03825c97 Mon Sep 17 00:00:00 2001
+From: Parswanadh <balchaparshu@gmail.com>
+Date: Sun, 20 Dec 2026 17:56:09 +0530
+Subject: [PATCH 05/20] fix: apostrophes
+
+---
+ client/src/api/client.ts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/client/src/api/client.ts b/client/src/api/client.ts
+index 91f2a32..60d06c0 100644
+--- a/client/src/api/client.ts
++++ b/client/src/api/client.ts
+@@ -148,7 +148,7 @@ export function formatFriendlyApiError(err: unknown): string {
+         ? `Too many requests at the door. Wait ${err.retryAfter}s and try again.`
+         : 'Too many requests at the door. Give it a moment and try again.';
+     case 'busy':
+-      return 'The door's packed tonight. Give it a few seconds and try again.';
++      return 'The door’s packed tonight. Give it a few seconds and try again.';
+     case 'timeout':
+       return 'That took too long at the door. Give it another try.';
+     case 'ai_unavailable':
+@@ -156,7 +156,7 @@ export function formatFriendlyApiError(err: unknown): string {
+     case 'judging_failed':
+       return err.message || 'Judging failed. Please play again.';
+     case 'poll_timeout':
+-      return 'The bouncer's taking their sweet time. Poke again in a moment.';
++      return 'The bouncer’s taking their sweet time. Poke again in a moment.';
+     case 'tts_unavailable':
+       return 'Voice is resting — the captions will carry it.';
+     default:
+-- 
+2.43.0
+
