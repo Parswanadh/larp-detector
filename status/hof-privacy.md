@@ -151,6 +151,8 @@ notice (`docs/HOF-PRIVACY.md`), and an organiser runbook
 - Organiser: adopt HOF-PRIVACY/HOF-RUNBOOK checklists, print signage,
   rehearse takedown on seed data.
 
-Final report: this file is the status; PR URL in the agent's final
-message; verification = `node docs/hof/check-copy.mjs` (OK, 57 keys ×
-3) and `node --test docs/hof/check-copy.test.mjs` (2 pass).
+Final report: this file is the status; PR:
+https://github.com/Parswanadh/larp-detector/pull/61 (branch
+`feat/hof-privacy`, not merged); verification =
+`node docs/hof/check-copy.mjs` (OK, 57 keys × 3) and
+`node --test docs/hof/check-copy.test.mjs` (2 pass / 0 fail).
