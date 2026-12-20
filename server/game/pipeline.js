@@ -60,6 +60,25 @@ export function renderTemplate(scenario, band, topic, sessionId) {
   if (line.length > 240) line = line.slice(0,240).trim();
   return line;
 }
+/**
+ * REVIEW-LINE HOOK (persona v2): server facts handed to
+ * lines.generateReviewLines so a verdict line can reference the real score /
+ * required threshold / top highlight claims without ever contradicting the
+ * decision. Pure shaping only — the caller (routes.js submit job, which owns
+ * the concurrent start + judge-end deadline race) decides if/when to pass it.
+ */
+export function reviewLineFacts(judged, threshold) {
+  if (!judged || typeof judged !== 'object') return null;
+  const facts = {};
+  if (Number.isFinite(Number(judged.bluff_score))) facts.score = Number(judged.bluff_score);
+  const req = Number(threshold ?? judged.required ?? judged.threshold);
+  if (Number.isFinite(req)) facts.required = req;
+  if (judged.access === 'granted' || judged.access === 'denied') facts.access = judged.access;
+  const hl = (Array.isArray(judged.highlights) ? judged.highlights : [])
+    .map((h) => String(h ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).slice(0, 3);
+  if (hl.length) facts.highlights = hl;
+  return Object.keys(facts).length ? facts : null;
+}
 export function accessFor({ bluff_score, verdict, threshold, injection }) {
   if (injection?.detected) return 'denied';
   if (verdict === 'insufficient_data') return 'denied';
