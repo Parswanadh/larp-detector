@@ -1,0 +1,23 @@
+# larp-detector healthcheck — systemd USER oneshot unit (template).
+# Rendered by ops/install-autostart.sh: @REPO_ROOT@ is replaced with the
+# absolute path of the current checkout. Triggered by larp-healthcheck.timer.
+# ops/healthcheck.sh curls /api/health on loopback; after
+# HEALTH_FAIL_THRESHOLD (default 3) consecutive failures it restarts
+# larp-server.service via `systemctl --user restart`.
+[Unit]
+Description=larp-detector loopback healthcheck (restarts server on repeated failure)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_ROOT@
+EnvironmentFile=-@REPO_ROOT@/.env
+Environment=HEALTH_FAIL_THRESHOLD=3
+ExecStart=@REPO_ROOT@/ops/healthcheck.sh
+UMask=0077
+NoNewPrivileges=true
+# No PrivateTmp: the consecutive-failure counter lives in data/logs/ and
+# must survive between timer runs.
+ProtectSystem=strict
+ReadWritePaths=@REPO_ROOT@/data
+MemoryMax=64M

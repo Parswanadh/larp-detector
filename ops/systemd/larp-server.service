@@ -1,0 +1,35 @@
+# larp-detector backend — systemd USER unit (template).
+# Rendered by ops/install-autostart.sh: @REPO_ROOT@ is replaced with the
+# absolute path of the current checkout. Do not install this file directly.
+# Logs stay in <repo>/data/logs/server.log (ops/start.sh); lifecycle lines and
+# journalctl --user -u larp-server output complement it.
+[Unit]
+Description=larp-detector backend (ops/start.sh supervisor)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+# Referenced, never inlined: values live only in the repo .env (mode 600).
+# The "-" prefix means a missing .env does not fail the unit (start.sh and
+# node --env-file-if-exists=.env handle the no-.env case as before).
+EnvironmentFile=-@REPO_ROOT@/.env
+ExecStart=@REPO_ROOT@/ops/start.sh
+ExecStop=@REPO_ROOT@/ops/stop.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+# Sandboxing safe for a user unit. ProtectHome is deliberately NOT set: the
+# checkout normally lives under $HOME, which ProtectHome would hide.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=@REPO_ROOT@/data
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target
