@@ -1,0 +1,226 @@
+[
+  {
+    "id": "dropout-startup-guys-brushfire",
+    "url": "https://www.youtube.com/watch?v=LMmdl4VltD4",
+    "start": 36,
+    "end": 98,
+    "topic": "branded content integrations and SEO",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional startup founders pitch vague 'seamlessly fuse branded integrations' and SEO trend-tracking with absolute confidence and no concrete product specifics.",
+    "source": {
+      "title": "Hardly Working: Start-up Guys",
+      "channel": "Dropout",
+      "license": "standard",
+      "duration_s": 259
+    }
+  },
+  {
+    "id": "voooza-radimparency-pitch",
+    "url": "https://www.youtube.com/watch?v=2-L3Kgc6Y7E",
+    "start": 21,
+    "end": 97,
+    "topic": "group messaging local search app",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional founder Matt Vooza pitches a buzzword-stacked app ('real time and customizable', 'agile', 'filled with passion') that admits stealing data, with invented pivots and no specifics.",
+    "source": {
+      "title": "The best tech startup spoof video ever: Vooza on Radimparency",
+      "channel": "Fort Pelican",
+      "license": "standard",
+      "duration_s": 200
+    }
+  },
+  {
+    "id": "rockwell-retro-encabulator",
+    "url": "https://www.youtube.com/watch?v=RXJKdh1KZ0w",
+    "start": 1,
+    "end": 61,
+    "topic": "retroencabulator automation device",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Deadpan corporate narrator explains a nonsense machine ('modal interaction of magnetoreluctance and capacitive directance') as if it were serious engineering.",
+    "source": {
+      "title": "Rockwell Retro Encabulator",
+      "channel": "rlcarnes",
+      "license": "standard",
+      "duration_s": 120
+    }
+  },
+  {
+    "id": "turbo-encabulator-original",
+    "url": "https://www.youtube.com/watch?v=Ac7G7xOG2Ag",
+    "start": 1,
+    "end": 61,
+    "topic": "turbo encabulator transmission",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Original deadpan performance presenting the fictional Turbo Encabulator in dense fake engineering jargon ('unilateral phase detractors', 'panametric fam') with total authority.",
+    "source": {
+      "title": "\"Turbo Encabulator\" the Original",
+      "channel": "Dave Rondot",
+      "license": "standard",
+      "duration_s": 109
+    }
+  },
+  {
+    "id": "the-expert-progress-meeting",
+    "url": "https://www.youtube.com/watch?v=u8Kt7fRa2Wc",
+    "start": 21,
+    "end": 81,
+    "topic": "engineering project progress report",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional 'expert' Timothy reports absurd metrics ('fulfilled 114 percent of objectives', testing right angles) in confident managerial jargon with no real content.",
+    "source": {
+      "title": "The Expert: Progress Meeting (Short Comedy Sketch)",
+      "channel": "Lauris Beinerts",
+      "license": "standard",
+      "duration_s": 174
+    }
+  },
+  {
+    "id": "dropout-how-to-sound-smart",
+    "url": "https://www.youtube.com/watch?v=EkPZx6hjG7E",
+    "start": 52,
+    "end": 112,
+    "topic": "profound authentic living speech",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional guru Joel Robbins delivers slow, profound-sounding gibberish ('partially hydrogenated corn oils... yellow number three') explicitly framed as sounding deep while saying nothing.",
+    "source": {
+      "title": "How To Sound Smart",
+      "channel": "Dropout",
+      "license": "standard",
+      "duration_s": 198
+    }
+  },
+  {
+    "id": "mckenzie-consulting-parody",
+    "url": "https://www.youtube.com/watch?v=4Cy0vYKI6_Y",
+    "start": 3,
+    "end": 47,
+    "topic": "management consulting strategy",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional elite consultants boast about 'drive client success', Ivy League prestige and interview riddles, selling status and vague strategy instead of any concrete work.",
+    "source": {
+      "title": "Management Consulting McKinsey Parody",
+      "channel": "Consulting Comedy",
+      "license": "standard",
+      "duration_s": 209
+    }
+  },
+  {
+    "id": "buzzword-and-associates",
+    "url": "https://www.youtube.com/watch?v=Isz-owx1gxU",
+    "start": 1,
+    "end": 39,
+    "topic": "results-based business consulting",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Mock consultancy ad promises 'increased value with existing assets' and dramatic results via 'leadership techniques', with testimonials that offer no verifiable specifics.",
+    "source": {
+      "title": "Buzz Word & Associates",
+      "channel": "LastRightsProduction",
+      "license": "standard",
+      "duration_s": 78
+    }
+  },
+  {
+    "id": "mitchell-webb-brain-surgeon",
+    "url": "https://www.youtube.com/watch?v=THNPmhBl-8I",
+    "start": 20,
+    "end": 80,
+    "topic": "brain surgery profession",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional character repeatedly insists 'I'm a doctor, I'm a brain surgeon' and ranks every job against brain surgery, a self-aggrandising expertise patter played for laughs.",
+    "source": {
+      "title": "Brain Surgeon - That Mitchell & Webb Look , Series 3 - BBC",
+      "channel": "BBC",
+      "license": "standard",
+      "duration_s": 129
+    }
+  },
+  {
+    "id": "business-bs-language-course",
+    "url": "https://www.youtube.com/watch?v=r2wPmi6WEJ8",
+    "start": 22,
+    "end": 82,
+    "topic": "corporate business language",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Mock Berlitz ad teaches 'vague meaningless overused phrases' ('managing expectations', 'synergy', 'best practices') as a way to sound like a supervisor.",
+    "source": {
+      "title": "Business BS language Course",
+      "channel": "Damage Control Comedy",
+      "license": "standard",
+      "duration_s": 90
+    }
+  },
+  {
+    "id": "voooza-fake-ceo-conference",
+    "url": "https://www.youtube.com/watch?v=ergwYrh-mwA",
+    "start": 5,
+    "end": 65,
+    "topic": "serial entrepreneurship success",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional self-made-millionaire founder claims inherited billions, invented drone dating and meditation apps, presented with overconfident absolute claims to a conference audience.",
+    "source": {
+      "title": "Fake startup CEO punks big tech conference with fake apps and terrible advice (Vooza)",
+      "channel": "Fort Pelican",
+      "license": "standard",
+      "duration_s": 227
+    }
+  },
+  {
+    "id": "corporate-speak-receptionist",
+    "url": "https://www.youtube.com/watch?v=fVp88d3BH0k",
+    "start": 2,
+    "end": 38,
+    "topic": "institute communications role",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional manager describes a receptionist job as synergising 'robust and dynamic' communication methodologies across touchpoints, inflating a mundane role with empty jargon.",
+    "source": {
+      "title": "Corporate Speak",
+      "channel": "chrisdrabble",
+      "license": "standard",
+      "duration_s": 147
+    }
+  },
+  {
+    "id": "voooza-startup-mission",
+    "url": "https://www.youtube.com/watch?v=We9DUHgzLzs",
+    "start": 14,
+    "end": 74,
+    "topic": "startup mission and community ecosystem",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Founder recites a grandiose mission ('revitalize local communities... stop hunger in Africa') and vague ecosystem/connectivity claims for an app admitting privacy abuse.",
+    "source": {
+      "title": "The Story Behind the Classic Startup Mission - Vooza",
+      "channel": "Fort Pelican",
+      "license": "standard",
+      "duration_s": 151
+    }
+  },
+  {
+    "id": "viva-la-dirt-league-acronyms",
+    "url": "https://www.youtube.com/watch?v=igPIk79wAPg",
+    "start": 51,
+    "end": 95,
+    "topic": "workplace tasks in acronyms",
+    "label": "parody",
+    "expected_access": "denied",
+    "notes": "Fictional manager Ron assigns a 'simple' task entirely in invented acronyms (NSOR, PQ2, FTG, CTG, RIG) with total authority and no intelligible specifics.",
+    "source": {
+      "title": "The problem with workplace jargon - Acronyms",
+      "channel": "Viva La Dirt League",
+      "license": "standard",
+      "duration_s": 115
+    }
+  }
+]
