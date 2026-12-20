@@ -106,6 +106,9 @@ deliberately skipped (AI spend; endpoints covered by existing API/`/play`
    the `/api/bouncer/session` contract + socket hosting before relying on
    them (we can then set `FRONTEND_CONNECT_SRC_EXTRA`).
 
+## PR
+- https://github.com/Parswanadh/larp-detector/pull/40 (branch `feat/fe-host`, tests: `npm test` → 502 tests, 498 pass, 0 fail)
+
 ## Next
 - Integrator: merge. Then set `FRONTEND_DIR=.../data/frontend/current` in
   the supervised `.env` and restart via ops to point the existing tunnel
