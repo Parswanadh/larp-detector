@@ -1,0 +1,9 @@
+{
+  "comment": "Targets from contracts/voice-api.md (Latency budgets). verdict_ttfb is derived: verdict_text budget + TTS first-byte budget, rounded up. Edit here, not in code.",
+  "budgets": {
+    "greeting_tts_first_byte_ms": { "p50": 1000, "p90": 2000 },
+    "topic_reply_ttfb_ms": { "p50": 2500, "p90": 4000 },
+    "verdict_text_ms": { "p50": 7000, "p90": 11000 },
+    "verdict_ttfb_ms": { "p50": 9000, "p90": 13000 }
+  }
+}

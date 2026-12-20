@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => performance.now();
 
 // ---------- latency instrumentation (exported for tests) ----------
-const latency = { marks: {}, steps: {}, ttsMs: {}, serverTiming: {}, polls: 0 };
+const latency = { marks: {}, steps: {}, ttsMs: {}, ttsFirstAudioMs: {}, serverTiming: {}, polls: 0 };
 window.__latency = latency;
 function mark(name) { latency.marks[name] = now(); }
 function step(name, fromMark) {
@@ -51,6 +51,7 @@ function renderLatency() {
   const rows = [];
   for (const [k, v] of Object.entries(latency.steps)) rows.push(`${k}: ${v} ms`);
   for (const [k, v] of Object.entries(latency.ttsMs)) rows.push(`TTS fetch (${k}): ${v} ms`);
+  for (const [k, v] of Object.entries(latency.ttsFirstAudioMs || {})) rows.push(`TTS first audio (${k}): ${v} ms`);
   for (const [ep, t] of Object.entries(latency.serverTiming)) {
     for (const [k, v] of Object.entries(t)) rows.push(`Server-Timing ${ep}.${k}: ${v} ms`);
   }
@@ -71,6 +72,20 @@ let recorder = null, recordingKind = null, recordingStartedAt = 0, stopReason = 
 let pendingRetry = null, tapFallback = false, tapResolve = null;
 let manualTopic = false, spaceHeldRecording = false;
 let currentBlobUrl = null;
+// Progressive streaming player (stream-player.js), lazy-loaded so older
+// static hosts without the new file degrade to the blob-URL path below.
+let streamPlayer = null;
+let streamPlayerPromise = null;
+let currentSpeakAbort = null;
+async function getStreamPlayer() {
+  if (streamPlayer) return streamPlayer;
+  if (!streamPlayerPromise) {
+    streamPlayerPromise = import('./stream-player.js')
+      .then((m) => { streamPlayer = m.createStreamPlayer({ audioElement: els.bouncerAudio }); return streamPlayer; })
+      .catch(() => null);
+  }
+  return streamPlayerPromise;
+}
 
 const alive = (run) => run === runId;
 function setFlowState(state) { flow = createFlow(state); refreshUI(); }
@@ -173,7 +188,8 @@ function analyserRms(analyser) {
 (function levelLoop() {
   requestAnimationFrame(levelLoop);
   const speaking = ['greeting', 'bouncer_reply', 'verdict'].includes(flow.state);
-  const level = speaking ? analyserRms(bouncerAnalyser) : (recorder ? analyserRms(micAnalyser) : 0);
+  const streamLevel = streamPlayer?.analyser ? analyserRms(streamPlayer.analyser) : 0;
+  const level = speaking ? Math.max(analyserRms(bouncerAnalyser), streamLevel) : (recorder ? analyserRms(micAnalyser) : 0);
   els.orb.style.setProperty('--level', Math.min(1, level * 2.2).toFixed(3));
   const pct = Math.round(Math.min(1, analyserRms(micAnalyser) * 3) * 100);
   if (els.micMeterFill) els.micMeterFill.style.width = `${pct}%`;
@@ -182,6 +198,8 @@ function analyserRms(analyser) {
 
 // ---------- bouncer speech: server TTS -> browser voice -> captions ----------
 function stopSpeaking() {
+  try { currentSpeakAbort?.abort(); } catch { /* ignore */ }
+  try { streamPlayer?.stop(); } catch { /* ignore */ }
   try { els.bouncerAudio.pause(); } catch { /* ignore */ }
   try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
 }
@@ -236,6 +254,37 @@ async function speakLine(text, kind) {
     if (kind === 'verdict') step('larpEndToVerdictAudioMs', 'larpClipEnd');
   };
   if (kind && sessionId) {
+    // Preferred: continuous streaming playback (first chunk plays as soon as
+    // it arrives). Falls back to the blob-URL path below, then browser voice.
+    try {
+      const player = await getStreamPlayer();
+      if (player) {
+        const t0s = now();
+        const sctrl = new AbortController();
+        currentSpeakAbort = sctrl;
+        const stimer = setTimeout(() => sctrl.abort(), 30000);
+        try {
+          const r = await player.playSpeak(`${apiBase}/api/sessions/${sessionId}/speak`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind }),
+          }, {
+            signal: sctrl.signal,
+            onFirstAudio: ({ at }) => {
+              latency.ttsFirstAudioMs[kind] = Math.round(at - t0s);
+              latency.tts_first_audio_ms = latency.ttsFirstAudioMs[kind];
+              onAudioStart();
+              renderLatency();
+            },
+          });
+          clearTimeout(stimer);
+          latency.ttsMs[kind] = Math.round(now() - t0s);
+          if (r?.played) { renderLatency(); return; }
+        } catch {
+          clearTimeout(stimer);
+          // fall through to blob path
+        } finally { if (currentSpeakAbort === sctrl) currentSpeakAbort = null; }
+      }
+    } catch { /* fall through to blob path */ }
     const ctrl = new AbortController();
     const t0 = now();
     const timer = setTimeout(() => ctrl.abort(), 3000); // cap waiting for TTS ~3s
@@ -415,7 +464,7 @@ async function startEncounter() {
   dispatch('START');
   setFlowState('starting');
   mark('startClick');
-  latency.ttsMs = {}; latency.steps = {}; latency.polls = 0;
+  latency.ttsMs = {}; latency.ttsFirstAudioMs = {}; latency.steps = {}; latency.polls = 0;
   manualTopic = false; tapFallback = false; pendingRetry = null;
   els.resultPanel.hidden = true;
   setStatusLine('Getting things ready…' );
